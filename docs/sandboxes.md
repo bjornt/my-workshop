@@ -23,6 +23,8 @@ works. See [usage](usage.md) for that flow.
 - `git` inside the workshop for the agent. A clone is a real repository, so
   the usual Workshop base image must provide Git (the standard images do).
   Receiving pushes needs `git fetch --atomic` there, which requires Git 2.31.
+  The untracked-file transfer also needs `sh`, `mktemp`, `dirname`, `chmod`,
+  `mv`, and `cat` inside the workshop (standard images provide them).
 
 ## Commands
 
@@ -33,6 +35,8 @@ my-workshop sandbox switch NAME
 my-workshop sandbox delete NAME [--force]
 my-workshop git fetch [NAME]
 my-workshop git push [NAME [BRANCH...]]
+my-workshop git fetch [NAME] --untracked [--force] [PATH...]
+my-workshop git push [NAME] --untracked [--force] [PATH...]
 my-workshop status [NAME]              # the same as 'my-workshop sandbox status [NAME]'
 my-workshop sandbox --help
 ```
@@ -286,6 +290,142 @@ Failures — in every case the recorded base and pushed tips stay as they were:
 Before the transfer, the sandbox's trusted Workshop definition is restored,
 as `git fetch` does.
 
+## Transferring untracked files
+
+`my-workshop git push [NAME] --untracked [--force] [PATH...]` copies the
+selected untracked, non-ignored files of your checkout into the sandbox, and
+`my-workshop git fetch [NAME] --untracked [--force] [PATH...]` copies the
+sandbox's untracked files into your working tree. Specs, change plans, and an
+agent's notes can then round-trip without throwaway commits:
+
+```console
+$ my-workshop git push --untracked epics/login
++ workshop list --project /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login --no-headers
+Bundling 2 untracked files for sandbox fix-login
+Pushed untracked files to sandbox fix-login:
+  epics/login/PLAN.md: new
+  epics/login/SPEC.md: new
+```
+
+```console
+$ my-workshop git fetch --untracked epics/login
++ workshop list --project /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login --no-headers
+Bundling untracked files of sandbox fix-login inside its workshop
+Fetched untracked files from sandbox fix-login into /home/me/src/app:
+  epics/login/NOTES.md: new
+  epics/login/PLAN.md: unchanged
+  epics/login/SPEC.md: overwritten
+```
+
+- `NAME` defaults to the active sandbox and must come before `--untracked`;
+  every positional argument after `--untracked` is a `PATH`.
+- `PATH` is relative to the top level of the repository, whatever the current
+  directory is. It is matched literally: `*` and `?` are ordinary characters.
+  A directory selects every untracked file below it, and `.` selects
+  everything. Without `PATH`, every untracked, non-ignored file of the
+  sending side is selected.
+- Inside the sandbox, the files appear in `/project` at the same relative
+  paths and stay untracked there. The sandbox's `HEAD`, branches, refs,
+  index, and tracked files do not change, and neither do your repository's:
+  no ref, `HEAD`, index entry, or object changes, and fetched files stay
+  untracked. `git fetch --untracked` does not fetch branches and does not
+  change the recorded last fetch that `my-workshop status` shows; without
+  `--untracked`, `git fetch` and `git push` behave as before.
+
+Each transferred file is listed in Git's path order with one state:
+
+| State | Meaning |
+| --- | --- |
+| `new` | The path did not exist on the receiving side and was written. |
+| `unchanged` | A regular file with the same content and executable bit already existed. Nothing was written. |
+| `overwritten` | A regular file with different content or executable bit existed and was replaced because of `--force`. |
+
+Files are written with mode `0644`, or `0755` when the sender's file was
+executable. Missing parent directories are created. Other permission bits,
+timestamps, and ownership are not transferred.
+
+**Refusals.** The selection is checked in full before anything is written.
+When any selected file is refused, nothing is written on the receiving side,
+and the command fails with every refused path:
+
+```text
+untracked files from sandbox "fix-login" were not fetched:
+  link: is a symbolic link
+  README.md: is tracked in /home/me/src/app
+  notes/workshop.my.yaml: is a Workshop definition or additions file
+  epics/login/SPEC.md: exists with different content
+Nothing was written to /home/me/src/app.
+Re-run with --force to overwrite files that exist with different content.
+```
+
+The last line appears only when at least one file `exists with different
+content`. For push, the header is `untracked files were not pushed to sandbox
+"NAME":` and the closing line is `Nothing was written in the sandbox.` A push
+refused by host-side checks (symbolic links, non-regular files, unsafe paths,
+definitions) contacts no workshop, and its closing line is
+`Nothing was sent to the sandbox.`
+
+Reasons, in the order they are checked:
+
+| Reason | When |
+| --- | --- |
+| `is not a safe path` | A path component is empty, `.`, `..`, or `.git` in any letter case, or the path contains control characters. |
+| `is a Workshop definition or additions file` | The path is `workshop.yaml` or `.workshop.lock` at the top level, anything under the top-level `.workshop/` directory, or any file named `workshop.my.yaml`. |
+| `is a symbolic link` | The sender's entry is a symbolic link. |
+| `is a submodule or nested repository` | The sender's entry is a Git submodule entry. |
+| `is not a regular file` | Any other non-regular entry. |
+| `is tracked in REPO` / `is tracked in the sandbox` | The receiving side tracks the path. `--force` does not change this. |
+| `has a parent that is a symbolic link or not a directory` | On the host, a parent path of the file is a symbolic link or a file. |
+| `exists and is not a regular file` | On the host, a directory, symbolic link, or other non-regular file is at the path. |
+| `is blocked by a symbolic link or non-regular file in the sandbox` | The sandbox's equivalent of the two previous reasons. |
+| `exists with different content` | A regular file with different content or executable bit exists and `--force` was not given. |
+
+Untracked nested Git repositories on the sending side are skipped, as Git
+itself skips them when adding files. They are not listed and do not cause a
+refusal. Ignored files are never selected, even when named by `PATH`.
+
+**Empty selections.** When nothing is selected, the command succeeds, changes
+nothing, and prints `No untracked files to push to sandbox NAME.` or
+`No untracked files to fetch from sandbox NAME.` A push with an empty
+selection does not contact the workshop.
+
+**Other failures** — in every case below, nothing is written on the receiving
+side unless the message says otherwise:
+
+- Invalid `PATH` (absolute, empty, or escaping the repository after
+  normalization):
+  `PATH "X" must be relative to the top level of the repository and stay inside it`.
+  This error appears before any workshop is contacted.
+- No active sandbox, an unknown `NAME`, a missing clone directory, or a
+  workshop that is not `Ready`: the same messages as `git fetch` and
+  `git push` today. my-workshop does not start the workshop.
+- The sandbox fails to bundle its files:
+  `could not bundle untracked files in sandbox "NAME": …` with sanitized
+  output.
+- The sandbox sends data that is not a readable bundle with the expected
+  content: `sandbox "NAME" sent untracked files that could not be read: …`.
+- The sandbox's objects fail Git's strict object checks, for example a tree
+  with a `..` or `.git` entry:
+  `untracked files from sandbox "NAME" failed verification: …`.
+- Git inside the workshop cannot receive pushed files:
+  `could not deliver untracked files to sandbox "NAME": …`.
+- The sandbox answers a push with output my-workshop does not understand:
+  `sandbox "NAME" gave an unexpected answer while receiving untracked files; files in the sandbox may have changed`.
+- Writing fails part-way on the host, for example because the disk is full:
+  the files already listed were written, and the error names the file that
+  failed.
+
+All text that comes from the sandbox, including paths and error output, is
+printed with control characters replaced, as `git fetch` does today. Before
+every transfer, the sandbox's trusted Workshop definition is restored, as
+`git fetch` and `git push` already do.
+
+Under the hood, the files cross the boundary as a Git bundle of a single
+commit built in a scratch repository on each side; the host verifies
+sandbox-provided bundles in a quarantine and writes only regular files
+itself (see
+[ADR 0004](adr/0004-untracked-files-as-single-commit-bundles.md)).
+
 ## Checking a sandbox's status
 
 `my-workshop status [NAME]` reports how one sandbox is doing: whether its
@@ -464,6 +604,16 @@ under the agent's control.
   intent. Review the flagged commits before merging, building, or running
   them on the host. Fetching never runs anything from the sandbox on the
   host.
+- **Fetched untracked files are agent-authored too.**
+  `git fetch --untracked` verifies that the bundle is intact and applies the
+  path rules, but the content is whatever the sandbox sent. Files that tools
+  run automatically — `.envrc`, editor task files, build scripts — need
+  review before you let anything execute them.
+- **`git push --untracked` without `PATH` sends every untracked, non-ignored
+  host file** to the agent, which can read all of them. Name the `PATH`s you
+  mean to send, and keep secrets such as `.env` out of the selection by
+  ignoring them (`git ls-files --others --exclude-standard` lists exactly
+  what would be sent).
 - **Do not run `workshop launch` or `workshop refresh` in a clone after
   editing its definition** unless you have reviewed the file: you would be
   launching agent-authored configuration on the host. `my-workshop status`
@@ -483,7 +633,9 @@ inside its workshop and deletes it when nothing would be lost:
   successful fetch, or a tip recorded by a previous successful push of this
   sandbox; and
 - `git status --porcelain` inside the workshop prints nothing. That means no
-  uncommitted changes and no untracked, non-ignored files.
+  uncommitted changes and no untracked, non-ignored files — including files
+  that were transferred there with `git push --untracked` or fetched into
+  the sandbox in any other way.
 
 A fresh sandbox that nobody changed can therefore be deleted without
 `--force`. The check needs a running workshop: when it is not `Ready`, delete
@@ -532,6 +684,18 @@ sandbox is deleted.
 - **`git fetch` rejected: verification failed** (`objects from sandbox …
   failed verification`): the sandbox produced Git objects that fail `fsck`.
   Treat the sandbox as compromised; the objects were not stored.
+- **An untracked transfer refused files**: the refusal lists every refused
+  path and wrote nothing. Remove or rename the conflict, re-run with
+  `--force` to overwrite files that exist with different content, or name
+  `PATH`s that leave the refused files out.
+- **`git fetch --untracked` rejected: verification failed**
+  (`untracked files from sandbox … failed verification`): the sandbox sent
+  Git objects that fail `fsck`. Treat the sandbox as compromised; nothing
+  was written.
+- **`could not deliver untracked files to sandbox …`**: Git inside the
+  workshop could not receive the files; fix the cause inside the workshop,
+  then re-run. With a very large selection the argument list itself can
+  overflow — narrow the `PATH`s instead.
 - **`git push` could not deliver branches** (`could not deliver branches to
   sandbox …`): a ref inside the sandbox blocks `refs/remotes/host/BRANCH`, or
   the sandbox no longer has the history the bundle builds on. Fix the
@@ -561,9 +725,17 @@ sandbox is deleted.
 ## Limits
 
 - my-workshop fetches commits out of a sandbox into a remote-tracking
-  namespace and pushes host branches into one, but does not transfer untracked
-  files. Only branches are pushed, and `refs/remotes/host/` is never pruned;
-  tags and detached commits are not fetched.
+  namespace and pushes host branches into one, and untracked files in either
+  direction with `git fetch/push --untracked`. Only branches are pushed, and
+  `refs/remotes/host/` is never pruned; tags and detached commits are not
+  fetched. Untracked transfers carry regular files only: not ignored files,
+  empty directories, symbolic links, nested repositories, submodule contents,
+  file ownership, timestamps, or permission bits other than the executable
+  bit. They neither delete files the sender no longer has nor sync
+  directories, a branch transfer and an untracked transfer cannot be combined
+  in one command, `PATH` is always relative to the repository top level with
+  no glob patterns, and there is no size limit or confirmation prompt for
+  large or sensitive selections.
 - One workshop per sandbox; no sharing.
 - Projects whose clone defines more than one workshop are rejected.
 - Sandboxes are tied to the repository's absolute path; moving the

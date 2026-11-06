@@ -35,6 +35,20 @@ func runGitIn(dir string, stdin io.Reader, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
+// runGitTo runs a git command in dir with its standard output written to w.
+// On failure the error carries the command and the captured stderr.
+func runGitTo(dir string, w io.Writer, args ...string) error {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Stdout = w
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
 // hasCommit reports whether repo contains the commit sha.
 func hasCommit(repo, sha string) bool {
 	_, err := runGit(repo, "cat-file", "-e", sha+"^{commit}")

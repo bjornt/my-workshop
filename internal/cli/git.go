@@ -14,11 +14,13 @@ import (
 // gitUsage is the help text for the git command family.
 const gitUsage = `usage: my-workshop git <command> [options]
 
-Move commits between this repository and a sandbox. NAME defaults to the active sandbox.
+Move commits and untracked files between this repository and a sandbox. NAME defaults to the active sandbox.
 
 Commands:
-  fetch [NAME]             Fetch the sandbox's branches into refs/remotes/sandbox/NAME/ after verifying them
-  push [NAME [BRANCH...]]  Send host branches (default: the base branch) to refs/remotes/host/ in the sandbox
+  fetch [NAME]                                   Fetch the sandbox's branches into refs/remotes/sandbox/NAME/ after verifying them
+  fetch [NAME] --untracked [--force] [PATH...]   Copy the sandbox's untracked files (default: all) into this working tree
+  push [NAME [BRANCH...]]                        Send host branches (default: the base branch) to refs/remotes/host/ in the sandbox
+  push [NAME] --untracked [--force] [PATH...]    Copy this working tree's untracked files (default: all) into the sandbox
 `
 
 // runGitCommand dispatches the git command family.
@@ -50,36 +52,81 @@ func runGitCommand(argv []string, ws workshop.Workshop, log yamlconfig.Logger) e
 	return err
 }
 
+// splitUntracked splits argv at the first --untracked (or -untracked)
+// separator. Arguments before it go to rest unchanged. After it, arguments
+// starting with - are flags and go to rest; all others are PATH arguments.
+// Without the separator, argv is returned unchanged.
+func splitUntracked(argv []string) (rest, paths []string, untracked bool) {
+	for i, arg := range argv {
+		if arg == "--untracked" || arg == "-untracked" {
+			rest = append(rest, argv[:i]...)
+			for _, p := range argv[i+1:] {
+				if strings.HasPrefix(p, "-") {
+					rest = append(rest, p)
+				} else {
+					paths = append(paths, p)
+				}
+			}
+			return rest, paths, true
+		}
+	}
+	return argv, nil, false
+}
+
 func runGitFetch(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
+	rest, paths, untracked := splitUntracked(argv)
 	fs := flag.NewFlagSet("my-workshop git fetch", flag.ContinueOnError)
-	if err := parseSandboxFlags(fs, argv); err != nil {
+	force := fs.Bool("force", false, "overwrite existing files with different content (with --untracked)")
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), "usage: my-workshop git fetch [NAME] [--untracked [--force] [PATH...]]\n")
+	}
+	if err := parseSandboxFlags(fs, rest); err != nil {
 		return err
 	}
 	if fs.NArg() > 1 {
-		return errors.New("usage: my-workshop git fetch [NAME]")
+		return errors.New("usage: my-workshop git fetch [NAME] [--untracked [--force] [PATH...]]")
+	}
+	if *force && !untracked {
+		return errors.New("--force is only valid with --untracked")
 	}
 
 	p, err := sandbox.OpenProject(".")
 	if err != nil {
 		return err
+	}
+	if untracked {
+		return p.FetchUntracked(fs.Arg(0), sandbox.UntrackedOptions{Paths: paths, Force: *force}, ws, sandbox.Logger(log))
 	}
 	return p.Fetch(fs.Arg(0), ws, sandbox.Logger(log))
 }
 
 func runGitPush(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
+	rest, paths, untracked := splitUntracked(argv)
 	fs := flag.NewFlagSet("my-workshop git push", flag.ContinueOnError)
-	fs.Usage = func() { fmt.Fprint(fs.Output(), "usage: my-workshop git push [NAME [BRANCH...]]\n") }
-	if err := parseSandboxFlags(fs, argv); err != nil {
+	force := fs.Bool("force", false, "overwrite existing files with different content (with --untracked)")
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), "usage: my-workshop git push [NAME [BRANCH...]]\n       my-workshop git push [NAME] --untracked [--force] [PATH...]\n")
+	}
+	if err := parseSandboxFlags(fs, rest); err != nil {
 		return err
 	}
-	var branches []string
-	if fs.NArg() > 1 {
-		branches = fs.Args()[1:]
+	if *force && !untracked {
+		return errors.New("--force is only valid with --untracked")
 	}
 
 	p, err := sandbox.OpenProject(".")
 	if err != nil {
 		return err
+	}
+	if untracked {
+		if fs.NArg() > 1 {
+			return errors.New("usage: my-workshop git push [NAME] --untracked [--force] [PATH...]")
+		}
+		return p.PushUntracked(fs.Arg(0), sandbox.UntrackedOptions{Paths: paths, Force: *force}, ws, sandbox.Logger(log))
+	}
+	var branches []string
+	if fs.NArg() > 1 {
+		branches = fs.Args()[1:]
 	}
 	return p.Push(fs.Arg(0), branches, ws, sandbox.Logger(log))
 }

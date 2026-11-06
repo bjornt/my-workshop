@@ -525,6 +525,143 @@ func TestGitPushEndToEnd(t *testing.T) {
 	}
 }
 
+func TestGitUntrackedArgumentChecks(t *testing.T) {
+	t.Run("fetch --force without --untracked", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"git", "fetch", "--force"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), "--force is only valid with --untracked") {
+			t.Fatalf("error should reject --force alone, got: %v", err)
+		}
+	})
+
+	t.Run("push --force without --untracked", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"git", "push", "--force"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), "--force is only valid with --untracked") {
+			t.Fatalf("error should reject --force alone, got: %v", err)
+		}
+	})
+
+	t.Run("push with branches and --untracked", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"git", "push", "one", "main", "--untracked"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), "usage: my-workshop git push [NAME] --untracked [--force] [PATH...]") {
+			t.Fatalf("error should show the untracked push usage, got: %v", err)
+		}
+	})
+
+	t.Run("fetch with two names before --untracked", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"git", "fetch", "a", "b", "--untracked"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), "usage: my-workshop git fetch") {
+			t.Fatalf("error should show the fetch usage, got: %v", err)
+		}
+	})
+
+	t.Run("fetch --untracked with an escaping PATH", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"git", "fetch", "--untracked", "../x"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), "must be relative to the top level of the repository") {
+			t.Fatalf("error should reject the PATH, got: %v", err)
+		}
+	})
+
+	t.Run("fetch --help succeeds", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		if err := Run([]string{"git", "fetch", "--help"}, fakeworkshop.New(), log); err != nil {
+			t.Fatalf("git fetch --help: %v", err)
+		}
+	})
+}
+
+func TestGitUntrackedRoundTrip(t *testing.T) {
+	newSandboxRepo(t, "workshop.yaml")
+	gitenv.CommitFile(t, ".", "README.md", "hi\n")
+	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
+
+	log, _ := logger()
+	if err := Run([]string{"sandbox", "create", "fix"}, fake, log); err != nil {
+		t.Fatalf("sandbox create: %v", err)
+	}
+
+	writeFileUntracked(t, "epics/e/changes/c/SPEC.md", "host spec\n")
+	log, _ = logger()
+	if err := Run([]string{"git", "push", "--untracked", "epics"}, fake, log); err != nil {
+		t.Fatalf("git push --untracked: %v", err)
+	}
+	p, err := sandbox.OpenProject(".")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	tree := p.TreeDir("fix")
+	if got := readFileUntracked(t, filepath.Join(tree, "epics/e/changes/c/SPEC.md")); got != "host spec\n" {
+		t.Fatalf("clone SPEC.md = %q, want host spec", got)
+	}
+
+	// The agent edits the spec and adds a plan; fetching without --force
+	// refuses as a whole.
+	writeFileUntracked(t, "epics/PLAN.md", "agent plan\n")
+	if err := os.WriteFile(filepath.Join(tree, "epics/e/changes/c/SPEC.md"), []byte("agent spec\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log, _ = logger()
+	err = Run([]string{"git", "fetch", "--untracked", "epics"}, fake, log)
+	if err == nil || !strings.Contains(err.Error(), "exists with different content") {
+		t.Fatalf("fetch without force should refuse, got: %v", err)
+	}
+
+	headBefore := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "HEAD"))
+	log, logs := logger()
+	if err := Run([]string{"git", "fetch", "fix", "--untracked", "--force", "epics"}, fake, log); err != nil {
+		t.Fatalf("git fetch --untracked --force: %v", err)
+	}
+	if got := readFileUntracked(t, "epics/e/changes/c/SPEC.md"); got != "agent spec\n" {
+		t.Fatalf("host SPEC.md = %q, want agent spec", got)
+	}
+	if got := readFileUntracked(t, "epics/PLAN.md"); got != "agent plan\n" {
+		t.Fatalf("host PLAN.md = %q, want agent plan", got)
+	}
+	status := gitenv.RunGit(t, ".", "status", "--porcelain")
+	if !strings.Contains(status, "?? epics/") {
+		t.Fatalf("host status should list ?? epics/, got %q", status)
+	}
+	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "HEAD")); got != headBefore {
+		t.Fatalf("host HEAD changed from %s to %s", headBefore, got)
+	}
+	if !slices.ContainsFunc(logs(), func(l string) bool { return strings.HasPrefix(l, "Fetched untracked files from sandbox fix") }) {
+		t.Fatalf("logs should contain the untracked fetch report, got %v", logs())
+	}
+}
+
+// writeFileUntracked writes an untracked file in the current repository,
+// creating parent directories.
+func writeFileUntracked(t *testing.T, rel, content string) {
+	t.Helper()
+	target := filepath.Join(rel)
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// readFileUntracked returns a file's content, failing the test when missing.
+func readFileUntracked(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(data)
+}
+
 func TestSandboxDispatch(t *testing.T) {
 	t.Run("list in a fresh repo", func(t *testing.T) {
 		newSandboxRepo(t, "workshop.yaml")

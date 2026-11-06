@@ -32,17 +32,9 @@ const hostPrefix = "refs/remotes/host/"
 // trusted base to the pushed tip. Nothing outside refs/remotes/host/* changes
 // in the sandbox, and nothing in the host repository changes.
 func (p *Project) Push(name string, branches []string, ws workshop.Workshop, log Logger) error {
-	name, err := p.resolveName(name)
+	name, st, tree, err := p.openSandbox(name)
 	if err != nil {
 		return err
-	}
-	st, err := p.load(name)
-	if err != nil {
-		return err
-	}
-	tree := p.TreeDir(name)
-	if _, err := os.Lstat(tree); err != nil {
-		return fmt.Errorf("sandbox %q has no directory at %s; delete it with 'my-workshop sandbox delete %s'", name, tree, name)
 	}
 
 	// Choose the branches before anything touches the clone. Without
@@ -81,16 +73,9 @@ func (p *Project) Push(name string, branches []string, ws workshop.Workshop, log
 		heads = append(heads, head{Branch: b, Tip: strings.TrimSpace(tip)})
 	}
 
-	if err := restoreDefinition(tree, st.Definition, p.trustedDefinition(name)); err != nil {
-		return err
-	}
-	pw := ws.ForProject(tree)
-	status, err := pw.Status()
+	pw, err := p.readyWorkshop(name, tree, st, ws)
 	if err != nil {
-		return fmt.Errorf("cannot determine the workshop status of sandbox %q: %w", name, err)
-	}
-	if status != "Ready" {
-		return fmt.Errorf("the workshop of sandbox %q is %s; start it with 'workshop start --project %s' and retry", name, status, tree)
+		return err
 	}
 
 	// Exclusions: the base's parents, whose history the sandbox received at
@@ -125,11 +110,7 @@ func (p *Project) Push(name string, branches []string, ws workshop.Workshop, log
 		}
 	}
 
-	// Scratch space lives in the data directory, never inside the clone.
-	if err := os.MkdirAll(filepath.Join(p.Dir, "tmp"), 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.MkdirTemp(filepath.Join(p.Dir, "tmp"), "push-"+name+"-")
+	tmp, err := p.scratchDir("push-" + name + "-")
 	if err != nil {
 		return err
 	}

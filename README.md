@@ -20,7 +20,9 @@ never modified. `my-workshop git push` sends new host commits on the base
 branch into the sandbox as remote-tracking refs, and `my-workshop git fetch`
 later brings the sandbox's commits back into your repository under a
 verified remote-tracking namespace, so nothing lands before Git's object
-checks and the sandbox's history check pass. See [sandboxes](docs/sandboxes.md).
+checks and the sandbox's history check pass. Untracked files such as specs
+and an agent's notes move in either direction with
+`my-workshop git push/fetch --untracked`. See [sandboxes](docs/sandboxes.md).
 
 **Bare in-place run (deprecated).** Running `my-workshop` without a command
 still works in place and warns about its deprecation:
@@ -80,7 +82,9 @@ my-workshop sandbox create
 workshop shell --project ~/.local/share/my-workshop/projects/<repo>-<hash>/trees/<repo>-sandbox-1
 my-workshop status                              # check the sandbox: workshop, unfetched work, definition
 my-workshop git push                            # send new host commits on the base branch to the sandbox
+my-workshop git push --untracked docs/specs     # copy untracked specs into the sandbox
 my-workshop git fetch                           # bring the sandbox's commits back, verified
+my-workshop git fetch --untracked               # bring the agent's untracked notes back, verified
 git merge sandbox/sandbox-1/sandbox/sandbox-1   # integrate them with normal Git
 ```
 
@@ -112,9 +116,10 @@ Workshop and does not change the working directory.
   should use `my-workshop sandbox create`.
 - **Sandboxes do not copy uncommitted work.** A sandbox clones committed
   content at `--from`; uncommitted and untracked files in your checkout stay
-  behind. Sandboxes are also not backups: `sandbox delete` refuses while
-  commits are unfetched or the working tree is dirty, and a `--force` deletion
-  is permanent.
+  behind, except for the files you transfer explicitly with
+  `my-workshop git push --untracked [PATH...]`. Sandboxes are also not
+  backups: `sandbox delete` refuses while commits are unfetched or the
+  working tree is dirty, and a `--force` deletion is permanent.
 - Git hiding is best effort, not a guarantee against commits. It does not
   unstage changes or provide a backup.
 - **`my-workshop --revert` can discard local edits.** For a tracked Workshop YAML

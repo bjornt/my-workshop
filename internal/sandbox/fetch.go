@@ -126,6 +126,50 @@ func parseLog(out string) []commitInfo {
 	return commits
 }
 
+// openSandbox resolves name (the active sandbox when empty), loads its
+// state, and requires its clone directory to exist.
+func (p *Project) openSandbox(name string) (string, State, string, error) {
+	name, err := p.resolveName(name)
+	if err != nil {
+		return "", State{}, "", err
+	}
+	st, err := p.load(name)
+	if err != nil {
+		return "", State{}, "", err
+	}
+	tree := p.TreeDir(name)
+	if _, err := os.Lstat(tree); err != nil {
+		return "", State{}, "", fmt.Errorf("sandbox %q has no directory at %s; delete it with 'my-workshop sandbox delete %s'", name, tree, name)
+	}
+	return name, st, tree, nil
+}
+
+// readyWorkshop restores the sandbox's trusted definition and returns its
+// project-scoped workshop, which must be Ready. It never starts it.
+func (p *Project) readyWorkshop(name, tree string, st State, ws workshop.Workshop) (workshop.Workshop, error) {
+	if err := restoreDefinition(tree, st.Definition, p.trustedDefinition(name)); err != nil {
+		return nil, err
+	}
+	pw := ws.ForProject(tree)
+	status, err := pw.Status()
+	if err != nil {
+		return nil, fmt.Errorf("cannot determine the workshop status of sandbox %q: %w", name, err)
+	}
+	if status != "Ready" {
+		return nil, fmt.Errorf("the workshop of sandbox %q is %s; start it with 'workshop start --project %s' and retry", name, status, tree)
+	}
+	return pw, nil
+}
+
+// scratchDir creates a temporary directory under the project's tmp/
+// directory, which lives in the data directory and never inside a clone.
+func (p *Project) scratchDir(prefix string) (string, error) {
+	if err := os.MkdirAll(filepath.Join(p.Dir, "tmp"), 0o700); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(filepath.Join(p.Dir, "tmp"), prefix)
+}
+
 // Fetch brings every local branch of the named sandbox into the host
 // repository under refs/remotes/sandbox/NAME/, after verifying the transferred
 // objects and each branch's history. Commits leave the sandbox as a Git bundle
@@ -134,28 +178,13 @@ func parseLog(out string) []commitInfo {
 // and docs/adr/0002-verified-bundle-fetch.md). Fetches that reach the
 // transfer stage record their outcome in the state's LastFetch.
 func (p *Project) Fetch(name string, ws workshop.Workshop, log Logger) error {
-	name, err := p.resolveName(name)
+	name, st, tree, err := p.openSandbox(name)
 	if err != nil {
 		return err
 	}
-	st, err := p.load(name)
+	pw, err := p.readyWorkshop(name, tree, st, ws)
 	if err != nil {
 		return err
-	}
-	tree := p.TreeDir(name)
-	if _, err := os.Lstat(tree); err != nil {
-		return fmt.Errorf("sandbox %q has no directory at %s; delete it with 'my-workshop sandbox delete %s'", name, tree, name)
-	}
-	if err := restoreDefinition(tree, st.Definition, p.trustedDefinition(name)); err != nil {
-		return err
-	}
-	pw := ws.ForProject(tree)
-	status, err := pw.Status()
-	if err != nil {
-		return fmt.Errorf("cannot determine the workshop status of sandbox %q: %w", name, err)
-	}
-	if status != "Ready" {
-		return fmt.Errorf("the workshop of sandbox %q is %s; start it with 'workshop start --project %s' and retry", name, status, tree)
 	}
 
 	// Host checks against the trusted repository.
@@ -203,11 +232,7 @@ func (p *Project) Fetch(name string, ws workshop.Workshop, log Logger) error {
 // Fetch's preconditions hold. Its errors are recorded as the last fetch
 // outcome.
 func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclusions []string, objFmt, common string, log Logger) error {
-	// Scratch space lives in the data directory, never inside the clone.
-	if err := os.MkdirAll(filepath.Join(p.Dir, "tmp"), 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.MkdirTemp(filepath.Join(p.Dir, "tmp"), "fetch-"+name+"-")
+	tmp, err := p.scratchDir("fetch-" + name + "-")
 	if err != nil {
 		return err
 	}
