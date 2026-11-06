@@ -92,14 +92,24 @@ type Project struct {
 
 // State describes one registered sandbox.
 type State struct {
-	Name       string    `json:"name"`
-	Branch     string    `json:"branch"`
+	Name   string `json:"name"`
+	Branch string `json:"branch"`
+	// Base is the trusted base commit. Every fetched branch must contain it.
+	// It starts as the commit the sandbox was created from and moves when
+	// BaseBranch is pushed.
 	Base       string    `json:"base"`
 	Definition string    `json:"definition"`
 	Created    time.Time `json:"created"`
 	// Fetched maps each sandbox branch (without "refs/heads/") to the tip
 	// recorded by the last successful fetch that included it.
 	Fetched map[string]string `json:"fetched,omitempty"`
+	// BaseBranch is the host branch, without "refs/heads/", that --from named
+	// when the sandbox was created; "" when it named no branch. Pushing it
+	// moves Base.
+	BaseBranch string `json:"base_branch,omitempty"`
+	// Pushed maps each host branch (without "refs/heads/") to the tip recorded
+	// by the last successful push that included it.
+	Pushed map[string]string `json:"pushed,omitempty"`
 }
 
 // projectFile is the per-project active-sandbox pointer.

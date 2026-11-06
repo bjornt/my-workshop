@@ -38,6 +38,9 @@ type Workshop interface {
 	// output to w. On failure the error carries the exit status and the start
 	// of the command's standard error output.
 	ExecTo(w io.Writer, cmd ...string) error
+	// ExecFrom runs cmd inside the workshop with stdin as its standard input
+	// and writes its standard output to w. Errors are reported as for ExecTo.
+	ExecFrom(stdin io.Reader, w io.Writer, cmd ...string) error
 	// Status returns the STATUS column for the project's workshop as reported by
 	// `workshop list --no-headers` (e.g. "Ready", "Stopped", "Off").
 	Status() (string, error)
@@ -247,8 +250,17 @@ func (r *RealWorkshop) Exec(cmd ...string) (string, error) {
 // the command's standard error output. Unlike Exec it does not log a trace
 // line: it streams potentially large, binary output.
 func (r *RealWorkshop) ExecTo(w io.Writer, cmd ...string) error {
+	return r.ExecFrom(nil, w, cmd...)
+}
+
+// ExecFrom runs cmd inside the workshop with stdin as its standard input and
+// writes its standard output to w. On failure the error carries the exit
+// status and the start of the command's standard error output. Like ExecTo it
+// does not log a trace line: it streams potentially large, binary output.
+func (r *RealWorkshop) ExecFrom(stdin io.Reader, w io.Writer, cmd ...string) error {
 	args := r.args("exec", append([]string{"--"}, cmd...)...)
 	c := exec.Command("workshop", args...)
+	c.Stdin = stdin
 	c.Stdout = w
 	stderr := &limitedBuffer{max: 4096}
 	c.Stderr = stderr

@@ -114,6 +114,24 @@ func resolveCommit(repo, ref string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+// baseBranchOf returns the host branch, without "refs/heads/", that from
+// names (HEAD on a branch, a branch name, or refs/heads/NAME), or "" when
+// from names no branch.
+func baseBranchOf(repo, from string) string {
+	if strings.HasPrefix(from, "-") {
+		return ""
+	}
+	out, err := runGit(repo, "rev-parse", "--symbolic-full-name", from)
+	if err != nil {
+		return ""
+	}
+	line := strings.TrimSpace(out)
+	if line == "" || strings.Contains(line, "\n") || !strings.HasPrefix(line, "refs/heads/") {
+		return ""
+	}
+	return strings.TrimPrefix(line, "refs/heads/")
+}
+
 // cloneInto creates a self-contained clone of repo at commit on a new branch:
 // a real .git directory with no hardlinked objects, no remotes, and exactly
 // one local branch. These host-side Git calls are allowed only because the

@@ -68,8 +68,8 @@ status 0. Git failures and hostname lookup failures are not reliably reflected
 in that exit status; see below.
 
 The first arguments `sandbox` and `git` now select command families
-([sandbox commands](sandboxes.md), `git fetch`) instead of a YAML path. A
-workshop YAML literally named `sandbox` or `git` must be written as
+([sandbox commands](sandboxes.md), `git fetch`, `git push`) instead of a YAML
+path. A workshop YAML literally named `sandbox` or `git` must be written as
 `./sandbox` or `./git`.
 
 ## Selecting the YAML

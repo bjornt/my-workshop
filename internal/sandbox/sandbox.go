@@ -137,6 +137,7 @@ func (p *Project) Create(opts CreateOptions, ws workshop.Workshop, log Logger) e
 		Name:       name,
 		Branch:     "sandbox/" + name,
 		Base:       commit,
+		BaseBranch: baseBranchOf(p.Repo, from),
 		Definition: rel,
 		Created:    time.Now().UTC(),
 	}); err != nil {
@@ -221,7 +222,8 @@ func (p *Project) Switch(name string) error {
 
 // Delete removes a sandbox's workshop and its clone. Without force it deletes
 // only when no work would be lost: the sandbox's branch tips are already in
-// the host repository and its working tree is clean. With force it deletes
+// the host repository as an ancestor of the base, a fetched tip, or a pushed
+// tip, and its working tree is clean. With force it deletes
 // regardless: it restores the trusted definition, resets file ownership,
 // removes the workshop, then deletes the clone and the sandbox's state.
 func (p *Project) Delete(name string, force bool, ws workshop.Workshop, log Logger) error {

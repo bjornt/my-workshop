@@ -474,6 +474,22 @@ func TestRealWorkshop_Exec(t *testing.T) {
 	}
 }
 
+func TestRealWorkshop_ExecFrom(t *testing.T) {
+	// Exec passes "--" before the command (Workshop 0.9.9 requires it), so the
+	// stub skips it like the real CLI does.
+	installFakeWorkshop(t, "case \"$1\" in\n  exec) shift; if [ \"$1\" = \"--\" ]; then shift; fi; exec \"$@\" ;;\nesac\nexit 1")
+
+	input := []byte("binary \x00 \xff bytes\n")
+	real := workshop.NewRealWorkshop(func(string) {})
+	var out bytes.Buffer
+	if err := real.ExecFrom(bytes.NewReader(input), &out, "cat"); err != nil {
+		t.Fatalf("ExecFrom: %v", err)
+	}
+	if !bytes.Equal(out.Bytes(), input) {
+		t.Errorf("ExecFrom output = %q, want the input unchanged", out.String())
+	}
+}
+
 func TestRealWorkshop_ExecError(t *testing.T) {
 	installFakeWorkshop(t, "case \"$1\" in\n  exec) exit 42 ;;\nesac\nexit 1")
 

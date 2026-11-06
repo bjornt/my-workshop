@@ -20,8 +20,8 @@ import (
 // project-directory effects observed on the real CLI: launch needs exactly one
 // definition and writes `.workshop.lock`, multiple definitions make name-less
 // commands fail, and status transitions between Off, Ready, and Stopped. A
-// project child runs ExecTo commands for real against its directory, with
-// `/project` arguments mapped to the directory and FakeExecEnv set in the
+// project child runs ExecTo/ExecFrom commands for real against its directory,
+// with `/project` arguments mapped to the directory and FakeExecEnv set in the
 // environment, so tests can drive real Git as if it ran inside the workshop.
 // Exec keeps returning canned output.
 type FakeWorkshop struct {
@@ -206,10 +206,17 @@ func (f *FakeWorkshop) Exec(cmd ...string) (string, error) {
 const FakeExecEnv = "MY_WORKSHOP_FAKE_EXEC"
 
 // ExecTo records the exec call and, on a project child, runs the command for
-// real against the fake's directory: arguments equal to /project or starting
-// with /project/ are mapped there, and FakeExecEnv=1 is added to the
-// environment. A root fake records the call and runs nothing.
+// real against the fake's directory with no stdin, exactly as ExecFrom does.
 func (f *FakeWorkshop) ExecTo(w io.Writer, cmd ...string) error {
+	return f.ExecFrom(nil, w, cmd...)
+}
+
+// ExecFrom records the exec call and, on a project child, runs the command for
+// real against the fake's directory with stdin as the command's standard
+// input: arguments equal to /project or starting with /project/ are mapped
+// there, and FakeExecEnv=1 is added to the environment. A root fake records
+// the call and runs nothing. Stdin is not recorded.
+func (f *FakeWorkshop) ExecFrom(stdin io.Reader, w io.Writer, cmd ...string) error {
 	f.Calls = append(f.Calls, append([]string{"exec"}, cmd...))
 	if f.Dir == "" {
 		return nil
@@ -235,6 +242,7 @@ func (f *FakeWorkshop) ExecTo(w io.Writer, cmd ...string) error {
 	c := exec.Command(mapped[0], mapped[1:]...)
 	c.Dir = f.Dir
 	c.Env = append(os.Environ(), FakeExecEnv+"=1")
+	c.Stdin = stdin
 	c.Stdout = w
 	var stderr bytes.Buffer
 	c.Stderr = &stderr

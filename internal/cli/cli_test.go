@@ -429,6 +429,23 @@ func TestGitDispatch(t *testing.T) {
 			t.Fatalf("error should contain the fetch usage, got: %v", err)
 		}
 	})
+
+	t.Run("no args lists push", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"git"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), "push [NAME [BRANCH...]]") {
+			t.Fatalf("error should list the push synopsis, got: %v", err)
+		}
+	})
+
+	t.Run("push help prints usage and succeeds", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		if err := Run([]string{"git", "push", "--help"}, fakeworkshop.New(), log); err != nil {
+			t.Fatalf("git push --help: %v", err)
+		}
+	})
 }
 
 func TestGitFetchEndToEnd(t *testing.T) {
@@ -463,6 +480,48 @@ func TestGitFetchEndToEnd(t *testing.T) {
 	hostRef := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "refs/remotes/sandbox/fix/sandbox/fix"))
 	if hostRef != treeHead {
 		t.Fatalf("host ref = %q, want tree HEAD %q", hostRef, treeHead)
+	}
+}
+
+func TestGitPushEndToEnd(t *testing.T) {
+	newSandboxRepo(t, "workshop.yaml")
+	gitenv.CommitFile(t, ".", "README.md", "hi\n") // the base needs a parent for the incremental bundle
+	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
+
+	log, _ := logger()
+	if err := Run([]string{"sandbox", "create", "fix", "--from", "HEAD"}, fake, log); err != nil {
+		t.Fatalf("sandbox create: %v", err)
+	}
+
+	p, err := sandbox.OpenProject(".")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	tree := p.TreeDir("fix")
+
+	gitenv.CommitFile(t, ".", "host.txt", "host\n")
+	log, logs := logger()
+	if err := Run([]string{"git", "push"}, fake, log); err != nil {
+		t.Fatalf("git push: %v", err)
+	}
+	if !slices.ContainsFunc(logs(), func(l string) bool { return strings.HasPrefix(l, "Pushed to sandbox fix") }) {
+		t.Fatalf("logs should contain the push report, got %v", logs())
+	}
+	hostMain := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main"))
+	if got := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "refs/remotes/host/main")); got != hostMain {
+		t.Fatalf("clone refs/remotes/host/main = %q, want host main %q", got, hostMain)
+	}
+
+	gitenv.RunGit(t, ".", "checkout", "-b", "feature")
+	gitenv.CommitFile(t, ".", "f.txt", "f\n")
+	gitenv.RunGit(t, ".", "checkout", "main")
+	log, _ = logger()
+	if err := Run([]string{"git", "push", "fix", "feature", "refs/heads/feature"}, fake, log); err != nil {
+		t.Fatalf("git push feature: %v", err)
+	}
+	hostFeature := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "feature"))
+	if got := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "refs/remotes/host/feature")); got != hostFeature {
+		t.Fatalf("clone refs/remotes/host/feature = %q, want host feature %q", got, hostFeature)
 	}
 }
 

@@ -9,7 +9,7 @@ current limitations.
 
 | Page | Purpose |
 | --- | --- |
-| [Sandboxes](sandboxes.md) | How to create, list, switch, fetch from, and delete isolated sandboxes, and how to recover from their failures. |
+| [Sandboxes](sandboxes.md) | How to create, list, switch, push to, fetch from, and delete isolated sandboxes, and how to recover from their failures. |
 | [Usage and recovery](usage.md) | How to run the bare CLI, select a YAML file, understand provisioning, and manage local Git hiding. |
 | [Configuration reference](configuration.md) | Additions lookup, supported syntax and fields, base selection, and additive YAML editing. |
 
@@ -44,6 +44,7 @@ temporary planning artifacts, not a second documentation set. Durable
 architectural decisions belong in `docs/adr/` when needed, using the skills'
 ADR format. The recorded ADRs are listed there:
 [`adr/`](adr/0001-isolated-sandbox-clones.md) currently holds
-[ADR 0001: Sandboxes are isolated clones with host-side state](adr/0001-isolated-sandbox-clones.md)
+[ADR 0001: Sandboxes are isolated clones with host-side state](adr/0001-isolated-sandbox-clones.md),
+[ADR 0002: Sandbox commits reach the host as verified bundles](adr/0002-verified-bundle-fetch.md),
 and
-[ADR 0002: Sandbox commits reach the host as verified bundles](adr/0002-verified-bundle-fetch.md).
+[ADR 0003: Host commits reach a sandbox as bundles and move its base](adr/0003-host-commits-pushed-as-bundles.md).

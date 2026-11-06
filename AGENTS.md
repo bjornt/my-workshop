@@ -37,8 +37,8 @@ or git side effects back into the pure logic.
 |`internal/additions`|Load/parse the external additions config (`workshop.my.yaml` next to the workshop YAML, or `~/.config/my-workshop/my.yaml`). Pure parsing; file I/O only in `LoadAdditions`. Returns the empty/noop `Config` when no file is found.|
 |`internal/worktree`|Hide/reveal the YAML from git. Shells out to the real `git` binary; degrades to a no-op when git is absent or the path is outside a repo.|
 |`internal/workshop`|The `Workshop` interface with a `RealWorkshop` os/exec implementation; `Provision(ws, spec)`/`Hostname(ws)` orchestrate against any `Workshop`-shaped value. `ParseHostname`, `ParseWorkshopName`, `ParseMountTarget`, and `ParseListStatus` are pure.|
-|`internal/sandbox`|Sandbox registry (XDG data layout, per-sandbox state, active pointer, trusted definition copies), host-side Git for resolving and cloning, create/list/switch/delete orchestration, the verified bundle fetch, and the delete-time unfetched-work check. Host Git runs against a clone only before its first launch; fetch unpacks bundles in a quarantine repository, never against the clone.|
-|`internal/cli`|Flag parsing (`ParseArgs`), sandbox subcommand parsing/dispatch, `git fetch` dispatch, + `Run(argv, ws, log)`.|
+|`internal/sandbox`|Sandbox registry (XDG data layout, per-sandbox state, active pointer, trusted definition copies), host-side Git for resolving and cloning, create/list/switch/delete orchestration, the verified bundle fetch, the push (which creates the bundle in the host repository and has Git inside the workshop receive it), and the delete-time unfetched-work check. Host Git runs against a clone only before its first launch; fetch unpacks bundles in a quarantine repository, never against the clone.|
+|`internal/cli`|Flag parsing (`ParseArgs`), sandbox subcommand parsing/dispatch, `git fetch` and `git push` dispatch, + `Run(argv, ws, log)`.|
 
 ### Seams — preserve them
 
@@ -57,8 +57,9 @@ when you extend the code:
   returns a backend whose every `workshop` invocation carries
   `--project DIR`; the bare flow keeps the unscoped backend. The interface
   also carries project-scoped `Status`, `Start`, `Remove`, and
-  `ResetOwnership`, and `ExecTo`, which streams a command's stdout out of the
-  workshop into a writer.
+  `ResetOwnership`, `ExecTo`, which streams a command's stdout out of the
+  workshop into a writer, and `ExecFrom`, which streams a reader into a
+  command's stdin.
 
 If you add a new external dependency (another CLI, network call, etc.), add a
 similar seam and a fake — do not reach for `os/exec` inline in logic that tests
@@ -81,7 +82,7 @@ Instead:
   `ForProject`): the child simulates status transitions (`State`), the
   definition-count checks and the `.workshop.lock` write on launch, and
   launch failures via `WithLaunchError(err)`. A project child also runs
-  `ExecTo` commands for real against its directory, with `/project` arguments
+  `ExecTo`/`ExecFrom` commands for real against its directory, with `/project` arguments
   mapped there and `fakeworkshop.FakeExecEnv` set in the environment; tests
   prove "never runs on the host" with sentinel hooks that fire only when the
   variable is absent, plus a positive control. When you add a new external

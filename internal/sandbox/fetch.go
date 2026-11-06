@@ -274,7 +274,14 @@ func (p *Project) Fetch(name string, ws workshop.Workshop, log Logger) error {
 		for _, h := range dropped {
 			fmt.Fprintf(&b, "\n  %s (%s)", sanitize(h.Branch), shortSHA(h.Tip))
 		}
-		fmt.Fprintf(&b, "\nTheir history was rewritten or the base was dropped. Inspect them inside the workshop; nothing was changed in %s.", p.Repo)
+		// The base is the tip recorded by the last push of the base branch:
+		// the rejection most likely means the sandbox has not integrated the
+		// latest push yet.
+		if st.BaseBranch != "" && st.Pushed[st.BaseBranch] == st.Base {
+			fmt.Fprintf(&b, "\nTheir history was rewritten, the base was dropped, or they do not include the latest push of %s: rebase or merge them onto host/%s inside the workshop. Nothing was changed in %s.", st.BaseBranch, st.BaseBranch, p.Repo)
+		} else {
+			fmt.Fprintf(&b, "\nTheir history was rewritten or the base was dropped. Inspect them inside the workshop; nothing was changed in %s.", p.Repo)
+		}
 		return errors.New(b.String())
 	}
 
@@ -375,7 +382,7 @@ func (p *Project) Fetch(name string, ws workshop.Workshop, log Logger) error {
 
 // checkFetched refuses deletion when the sandbox may hold work the host does
 // not have: a branch tip that is not already in the host repository and an
-// ancestor of the base or of a previously fetched tip, or a dirty working
+// ancestor of the base, a fetched tip, or a pushed tip, or a dirty working
 // tree. The listing comes from inside the workshop, so it is untrusted; a
 // lying sandbox can only cause its own work to be deleted.
 func (p *Project) checkFetched(name string, st State, pw workshop.Workshop) error {
@@ -392,9 +399,12 @@ func (p *Project) checkFetched(name string, st State, pw workshop.Workshop) erro
 		return refuse(fmt.Sprintf("its branch listing was not understood: %s", err))
 	}
 
-	known := make([]string, 0, len(st.Fetched)+1)
+	known := make([]string, 0, len(st.Fetched)+len(st.Pushed)+1)
 	known = append(known, st.Base)
 	for _, tip := range st.Fetched {
+		known = append(known, tip)
+	}
+	for _, tip := range st.Pushed {
 		known = append(known, tip)
 	}
 	var unfetched []head

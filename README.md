@@ -16,10 +16,11 @@ current repository into an isolated sandbox, gives the clone its own
 Workshop environment, and launches and provisions that workshop. Coding
 agents work in the clone without seeing your checkout's `.git` directory,
 and your checkout — including its Workshop YAML and additions file — is
-never modified. `my-workshop git fetch` later brings the sandbox's commits
-back into your repository under a verified remote-tracking namespace, so
-nothing lands before Git's object checks and the sandbox's history check
-pass. See [sandboxes](docs/sandboxes.md).
+never modified. `my-workshop git push` sends new host commits on the base
+branch into the sandbox as remote-tracking refs, and `my-workshop git fetch`
+later brings the sandbox's commits back into your repository under a
+verified remote-tracking namespace, so nothing lands before Git's object
+checks and the sandbox's history check pass. See [sandboxes](docs/sandboxes.md).
 
 **Bare in-place run (deprecated).** Running `my-workshop` without a command
 still works in place and warns about its deprecation:
@@ -77,6 +78,7 @@ From the project directory where you would normally run `workshop launch`:
 ```sh
 my-workshop sandbox create
 workshop shell --project ~/.local/share/my-workshop/projects/<repo>-<hash>/trees/<repo>-sandbox-1
+my-workshop git push                            # send new host commits on the base branch to the sandbox
 my-workshop git fetch                           # bring the sandbox's commits back, verified
 git merge sandbox/sandbox-1/sandbox/sandbox-1   # integrate them with normal Git
 ```

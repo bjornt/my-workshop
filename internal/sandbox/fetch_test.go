@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -444,13 +445,28 @@ func TestFetchRestoresSabotagedDefinition(t *testing.T) {
 	}
 }
 
-func TestFetchAndDeleteNeverRunHostGit(t *testing.T) {
+func TestTransfersAndDeleteNeverRunHostGit(t *testing.T) {
 	p, fake, tree := fetchProject(t)
 	agentCommit(t, tree, "a.txt", "a\n", "a")
+	gitenv.CommitFile(t, ".", "host.txt", "host\n")
 	sentinel := filepath.Join(t.TempDir(), "sentinel")
 	plantSentinel(t, tree, sentinel)
 
 	log, _ := capture()
+	if err := p.Push("one", nil, fake, log); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	if _, err := os.Lstat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("sentinel appeared during push: %v", err)
+	}
+	// Rebase through the fake, so the planted hooks run where they see
+	// FakeExecEnv and stay silent, as they would inside a workshop.
+	if err := fake.Project(tree).ExecTo(io.Discard, "git", "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "-C", "/project", "rebase", "host/main"); err != nil {
+		t.Fatalf("rebase through the fake: %v", err)
+	}
+	if _, err := os.Lstat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("sentinel appeared during the rebase: %v", err)
+	}
 	if err := p.Fetch("one", fake, log); err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
