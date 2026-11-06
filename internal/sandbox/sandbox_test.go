@@ -597,17 +597,113 @@ func TestListAndSwitch(t *testing.T) {
 }
 
 func TestDelete(t *testing.T) {
-	t.Run("without force refuses and keeps everything", func(t *testing.T) {
+	t.Run("without force refuses unfetched work", func(t *testing.T) {
 		p, fake := newProject(t, true)
 		if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
+		tree := p.TreeDir("one")
+		agentCommit(t, tree, "a.txt", "a\n", "a")
+
 		err := p.Delete("one", false, fake, noopLogger)
-		if err == nil || !strings.Contains(err.Error(), "--force") {
-			t.Fatalf("refusal should mention --force, got: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "has commits that have not been fetched") ||
+			!strings.Contains(err.Error(), "my-workshop git fetch one") || !strings.Contains(err.Error(), "--force") {
+			t.Fatalf("refusal should name the unfetched work and --force, got: %v", err)
 		}
-		mustExist(t, p.TreeDir("one"))
+		mustExist(t, tree)
 		mustExist(t, p.stateDir("one"))
+		if slices.Contains(fake.Project(tree).Ops(), "remove") {
+			t.Fatalf("a refusal must not remove the workshop, ops = %v", fake.Project(tree).Ops())
+		}
+	})
+
+	t.Run("without force deletes an untouched sandbox", func(t *testing.T) {
+		p, fake := newProject(t, true)
+		if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		tree := p.TreeDir("one")
+		if err := p.Delete("one", false, fake, noopLogger); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		mustNotExist(t, tree)
+		mustNotExist(t, p.stateDir("one"))
+	})
+
+	t.Run("without force deletes fetched work", func(t *testing.T) {
+		p, fake, tree := fetchProject(t)
+		agentCommit(t, tree, "a.txt", "a\n", "a")
+		if err := p.Fetch("one", fake, noopLogger); err != nil {
+			t.Fatalf("Fetch: %v", err)
+		}
+		if err := p.Delete("one", false, fake, noopLogger); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		mustNotExist(t, tree)
+		// Fetched work survives the sandbox.
+		gitenv.RunGit(t, ".", "rev-parse", "--verify", "refs/remotes/sandbox/one/sandbox/one")
+	})
+
+	t.Run("without force refuses a dirty working tree", func(t *testing.T) {
+		p, fake, tree := fetchProject(t)
+		if err := os.WriteFile(filepath.Join(tree, "notes.md"), []byte("n\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := p.Delete("one", false, fake, noopLogger)
+		if err == nil || !strings.Contains(err.Error(), "uncommitted changes or untracked files") {
+			t.Fatalf("refusal should name the dirty tree, got: %v", err)
+		}
+		mustExist(t, tree)
+	})
+
+	t.Run("without force deletes a branch back at its base", func(t *testing.T) {
+		p, fake, tree := fetchProject(t)
+		agentCommit(t, tree, "a.txt", "a\n", "a")
+		if err := p.Fetch("one", fake, noopLogger); err != nil {
+			t.Fatalf("Fetch: %v", err)
+		}
+		agent(t, tree, "reset", "--hard", "HEAD~1")
+		if err := p.Delete("one", false, fake, noopLogger); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		mustNotExist(t, tree)
+	})
+
+	t.Run("without force refuses a stopped workshop", func(t *testing.T) {
+		p, fake := newProject(t, true)
+		if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		tree := p.TreeDir("one")
+		fake.Project(tree).State = "Stopped"
+
+		err := p.Delete("one", false, fake, noopLogger)
+		if err == nil || !strings.Contains(err.Error(), "because its workshop is Stopped") {
+			t.Fatalf("refusal should name the workshop state, got: %v", err)
+		}
+		if slices.Contains(fake.Project(tree).Ops(), "start") {
+			t.Fatalf("delete must not start the workshop, ops = %v", fake.Project(tree).Ops())
+		}
+		mustExist(t, tree)
+	})
+
+	t.Run("without force accepts an already-gone tree", func(t *testing.T) {
+		p, fake := newProject(t, true)
+		if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		tree := p.TreeDir("one")
+		if err := os.RemoveAll(tree); err != nil {
+			t.Fatal(err)
+		}
+		log, logs := capture()
+		if err := p.Delete("one", false, fake, log); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		if !slices.ContainsFunc(*logs, func(l string) bool { return strings.Contains(l, "already gone") }) {
+			t.Fatalf("logs should say the tree was already gone, got %v", *logs)
+		}
+		mustNotExist(t, p.stateDir("one"))
 	})
 
 	t.Run("with force starts a stopped workshop first", func(t *testing.T) {

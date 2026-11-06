@@ -9,7 +9,7 @@ current limitations.
 
 | Page | Purpose |
 | --- | --- |
-| [Sandboxes](sandboxes.md) | How to create, list, switch, and delete isolated sandboxes, and how to recover from their failures. |
+| [Sandboxes](sandboxes.md) | How to create, list, switch, fetch from, and delete isolated sandboxes, and how to recover from their failures. |
 | [Usage and recovery](usage.md) | How to run the bare CLI, select a YAML file, understand provisioning, and manage local Git hiding. |
 | [Configuration reference](configuration.md) | Additions lookup, supported syntax and fields, base selection, and additive YAML editing. |
 
@@ -26,7 +26,7 @@ Keep this small, flat set organized by purpose rather than by individual feature
 
 - Installation and first-run instructions belong in the repository README.
 - User procedures, CLI behavior, failure states, and recovery belong in
-  `usage.md`.
+  `usage.md` for the bare command and in `sandboxes.md` for sandboxes.
 - Configuration syntax, precedence, and merge rules belong in
   `configuration.md`.
 - Contributor instructions and the current code structure belong in
@@ -44,4 +44,6 @@ temporary planning artifacts, not a second documentation set. Durable
 architectural decisions belong in `docs/adr/` when needed, using the skills'
 ADR format. The recorded ADRs are listed there:
 [`adr/`](adr/0001-isolated-sandbox-clones.md) currently holds
-[ADR 0001: Sandboxes are isolated clones with host-side state](adr/0001-isolated-sandbox-clones.md).
+[ADR 0001: Sandboxes are isolated clones with host-side state](adr/0001-isolated-sandbox-clones.md)
+and
+[ADR 0002: Sandbox commits reach the host as verified bundles](adr/0002-verified-bundle-fetch.md).

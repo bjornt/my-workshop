@@ -219,8 +219,10 @@ func (p *Project) Switch(name string) error {
 	return p.setActive(name)
 }
 
-// Delete removes a sandbox's workshop and its clone. Without force it refuses.
-// With force it restores the trusted definition, resets file ownership,
+// Delete removes a sandbox's workshop and its clone. Without force it deletes
+// only when no work would be lost: the sandbox's branch tips are already in
+// the host repository and its working tree is clean. With force it deletes
+// regardless: it restores the trusted definition, resets file ownership,
 // removes the workshop, then deletes the clone and the sandbox's state.
 func (p *Project) Delete(name string, force bool, ws workshop.Workshop, log Logger) error {
 	st, err := p.load(name)
@@ -230,14 +232,7 @@ func (p *Project) Delete(name string, force bool, ws workshop.Workshop, log Logg
 	tree := p.TreeDir(name)
 	stateDir := p.stateDir(name)
 
-	if !force {
-		return fmt.Errorf(
-			"Deleting sandbox %q permanently removes its workshop and its clone at %s,\n"+
-				"including any commits and files that have not been copied out of it.\n"+
-				"Re-run with --force to delete it.",
-			name, tree)
-	}
-
+	// A missing tree cannot lose work, so deletion proceeds without --force.
 	if _, err := os.Lstat(tree); err != nil {
 		if !os.IsNotExist(err) {
 			return err
@@ -262,6 +257,14 @@ func (p *Project) Delete(name string, force bool, ws workshop.Workshop, log Logg
 	status, err := pw.Status()
 	if err != nil {
 		return fmt.Errorf("cannot determine the workshop status of sandbox %q: %w", name, err)
+	}
+	if !force {
+		if status != "Ready" {
+			return fmt.Errorf("cannot check sandbox %q for unfetched work because its workshop is %s; start it with 'workshop start --project %s', or re-run with --force to delete it anyway.", name, status, tree)
+		}
+		if err := p.checkFetched(name, st, pw); err != nil {
+			return err
+		}
 	}
 	if status == "Stopped" {
 		if err := pw.Start(); err != nil {

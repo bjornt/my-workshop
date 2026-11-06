@@ -16,7 +16,10 @@ current repository into an isolated sandbox, gives the clone its own
 Workshop environment, and launches and provisions that workshop. Coding
 agents work in the clone without seeing your checkout's `.git` directory,
 and your checkout — including its Workshop YAML and additions file — is
-never modified. See [sandboxes](docs/sandboxes.md).
+never modified. `my-workshop git fetch` later brings the sandbox's commits
+back into your repository under a verified remote-tracking namespace, so
+nothing lands before Git's object checks and the sandbox's history check
+pass. See [sandboxes](docs/sandboxes.md).
 
 **Bare in-place run (deprecated).** Running `my-workshop` without a command
 still works in place and warns about its deprecation:
@@ -43,8 +46,10 @@ Workshop; it just adds no SDKs and performs no copies or connections.
   [upstream setup guide](https://ubuntu.com/workshop/docs/tutorial/part-1-get-started/).
 - [Go](https://go.dev/) 1.23 or later to build or install `my-workshop`.
   The binary does not need Go at runtime.
-- `git` for local Git hiding. Without it, launch can still proceed, but files
-  are not hidden.
+- `git` 2.31 or later on the host: required for sandboxes (`git fetch` uses
+  `rev-parse --path-format` and `fetch --no-write-fetch-head`, which need
+  2.31), and used for local Git hiding by the bare command. Without Git,
+  launch can still proceed, but files are not hidden.
 - `tar` on the host and inside the Workshop environment if you configure
   directory copies.
 
@@ -72,10 +77,13 @@ From the project directory where you would normally run `workshop launch`:
 ```sh
 my-workshop sandbox create
 workshop shell --project ~/.local/share/my-workshop/projects/<repo>-<hash>/trees/<repo>-sandbox-1
+my-workshop git fetch                           # bring the sandbox's commits back, verified
+git merge sandbox/sandbox-1/sandbox/sandbox-1   # integrate them with normal Git
 ```
 
 The `sandbox create` output prints the exact `workshop shell --project …`
-command to use.
+command to use, and `git fetch` reports what it fetched under
+`refs/remotes/sandbox/NAME/`.
 
 To add personal tools, create `workshop.my.yaml` beside the resolved Workshop
 YAML, or use `~/.config/my-workshop/my.yaml` for your cross-project configuration.
@@ -101,8 +109,9 @@ Workshop and does not change the working directory.
   should use `my-workshop sandbox create`.
 - **Sandboxes do not copy uncommitted work.** A sandbox clones committed
   content at `--from`; uncommitted and untracked files in your checkout stay
-  behind. Sandboxes are also not backups: `sandbox delete --force` is
-  permanent.
+  behind. Sandboxes are also not backups: `sandbox delete` refuses while
+  commits are unfetched or the working tree is dirty, and a `--force` deletion
+  is permanent.
 - Git hiding is best effort, not a guarantee against commits. It does not
   unstage changes or provide a backup.
 - **`my-workshop --revert` can discard local edits.** For a tracked Workshop YAML

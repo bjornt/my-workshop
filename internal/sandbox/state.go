@@ -5,6 +5,7 @@ package sandbox
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -96,6 +97,9 @@ type State struct {
 	Base       string    `json:"base"`
 	Definition string    `json:"definition"`
 	Created    time.Time `json:"created"`
+	// Fetched maps each sandbox branch (without "refs/heads/") to the tip
+	// recorded by the last successful fetch that included it.
+	Fetched map[string]string `json:"fetched,omitempty"`
 }
 
 // projectFile is the per-project active-sandbox pointer.
@@ -119,6 +123,22 @@ func (p *Project) stateDir(name string) string {
 // generated definition.
 func (p *Project) trustedDefinition(name string) string {
 	return filepath.Join(p.stateDir(name), "definition.yaml")
+}
+
+// resolveName returns name, or the active sandbox when name is empty. It does
+// not validate the name: load reports unknown names.
+func (p *Project) resolveName(name string) (string, error) {
+	if name != "" {
+		return name, nil
+	}
+	active, err := p.active()
+	if err != nil {
+		return "", err
+	}
+	if active == "" {
+		return "", errors.New("no active sandbox; name one or run 'my-workshop sandbox switch NAME'")
+	}
+	return active, nil
 }
 
 // load returns the recorded state for a sandbox.

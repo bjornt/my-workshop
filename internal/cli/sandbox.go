@@ -22,7 +22,7 @@ Commands:
   create [NAME] [--from REF] [--base IMAGE]  Clone the repository into a new sandbox and launch its workshop
   list                                       List this repository's sandboxes
   switch NAME                                Make NAME the active sandbox
-  delete NAME --force                        Remove a sandbox's workshop and clone
+  delete NAME [--force]                      Remove a sandbox's workshop and clone (refuses while work is unfetched)
 `
 
 // runSandbox dispatches the sandbox command family.
@@ -152,10 +152,10 @@ func runSandboxSwitch(argv []string, log yamlconfig.Logger) error {
 }
 
 func runSandboxDelete(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
-	const synopsis = "delete NAME --force"
+	const synopsis = "delete NAME [--force]"
 	fs := flag.NewFlagSet("my-workshop sandbox delete", flag.ContinueOnError)
 	var force bool
-	fs.BoolVar(&force, "force", false, "Permanently remove the sandbox's workshop and clone")
+	fs.BoolVar(&force, "force", false, "Delete even if the sandbox has unfetched commits or uncommitted changes")
 	if err := parseSandboxFlags(fs, argv); err != nil {
 		return err
 	}

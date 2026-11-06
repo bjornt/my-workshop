@@ -41,12 +41,12 @@ can edit and hide configuration, launch Workshop, and provision host data.
 | Package | Responsibility |
 | --- | --- |
 | [`cmd/my-workshop`](../cmd/my-workshop/main.go) | Thin entrypoint: supplies the logger and real backend selection, prints errors to stderr, and exits nonzero on failure. |
-| [`internal/cli`](../internal/cli/cli.go) | Parses flags and orchestrates YAML discovery, additions loading, revert or setup, Git hiding, and provisioning. |
+| [`internal/cli`](../internal/cli/cli.go) | Parses flags and orchestrates YAML discovery, additions loading, revert or setup, Git hiding, and provisioning for the bare command; parses and dispatches the `sandbox` subcommands ([`sandbox.go`](../internal/cli/sandbox.go)) and the `git fetch` command ([`git.go`](../internal/cli/git.go)). |
 | [`internal/additions`](../internal/additions/additions.go) | Discovers, reads, and parses the optional additions file into SDK and provisioning specifications. |
 | [`internal/yamlconfig`](../internal/yamlconfig/yamlconfig.go) | Discovers the Workshop YAML and performs line-oriented rendering and additive editing. No subprocess calls. |
 | [`internal/worktree`](../internal/worktree/worktree.go) | Uses the real Git binary for tracked-file flags and local excludes, with best-effort behavior when Git is unavailable. |
 | [`internal/workshop`](../internal/workshop/workshop.go) | Defines the external-tool interface, provisioning orchestration, info parsers, and the `os/exec` backend for Workshop and tar. |
-| [`internal/sandbox`](../internal/sandbox/) | The sandbox registry (XDG data layout, per-sandbox state, active pointer, trusted definition copies), host-side Git for resolving and cloning, and the create/list/switch/delete orchestration. Host Git runs against a clone only before its first launch. |
+| [`internal/sandbox`](../internal/sandbox/) | The sandbox registry (XDG data layout, per-sandbox state, active pointer, trusted definition copies), host-side Git for resolving and cloning, the create/list/switch/delete orchestration, and the verified bundle fetch (`fetch.go`) with the delete-time unfetched-work check. Host Git runs against a clone only before its first launch; fetching unpacks the bundle in a quarantine repository instead of touching the clone. |
 | [`internal/testsupport`](../internal/testsupport/) | Shared fake Workshop backend and real-Git/scratch-directory helpers. |
 
 These are internal packages, not a public library API. Keep parsing and editing
@@ -61,8 +61,9 @@ preservation limits are documented in the [configuration reference](configuratio
   subcommands to `internal/sandbox`.
 - `workshop.Provision(ws, spec)` and `workshop.Hostname(ws)` accept a backend
   rather than constructing one internally. The interface covers launch,
-  directory copy, connection, info, and command execution, plus project-scoped
-  `Status`, `Start`, `Remove`, and `ResetOwnership`;
+  directory copy, connection, info, and command execution (`Exec` returns
+  output; `ExecTo` streams a command's stdout into a writer), plus
+  project-scoped `Status`, `Start`, `Remove`, and `ResetOwnership`;
   `Workshop.ForProject(dir)` returns a backend whose every `workshop`
   invocation carries `--project DIR` (the bare flow keeps the unscoped
   backend).
@@ -77,8 +78,14 @@ preservation limits are documented in the [configuration reference](configuratio
   (`State`: `Off`/`Ready`/`Stopped`, with `start`/`remove`/`reset_ownership`
   transitions), the definition-count checks (`not a project` / `multiple
   workshops found`), the `.workshop.lock` file written by a successful
-  launch, and injected launch failures via `WithLaunchError`. Calls are
-  recorded on the fake they were received by.
+  launch, and injected launch failures via `WithLaunchError`. A project fake
+  runs `ExecTo` commands for real against its directory, with `/project`
+  arguments mapped there and `fakeworkshop.FakeExecEnv` set in the
+  environment, so tests can drive real Git as if it ran inside the workshop.
+  Tests prove "never runs on the host" with sentinel hooks that fire only
+  when the variable is absent, plus a positive control that shows the
+  sentinel would catch a violation. Calls are recorded on the fake they were
+  received by.
 - Use [`gitenv.NewRepo`](../internal/testsupport/gitenv/gitenv.go) to verify actual
   Git behavior and `gitenv.NewTmp` for scratch working directories. The helpers
   restore the original directory during cleanup. They change process-wide state:

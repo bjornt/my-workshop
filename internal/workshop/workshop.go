@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +34,10 @@ type Workshop interface {
 	Connect(plug, slot string) error
 	Info() (string, bool) // (output, ok); ok=false == Python None
 	Exec(cmd ...string) (string, error)
+	// ExecTo runs cmd inside the workshop with no stdin and writes its standard
+	// output to w. On failure the error carries the exit status and the start
+	// of the command's standard error output.
+	ExecTo(w io.Writer, cmd ...string) error
 	// Status returns the STATUS column for the project's workshop as reported by
 	// `workshop list --no-headers` (e.g. "Ready", "Stopped", "Off").
 	Status() (string, error)
@@ -236,6 +241,45 @@ func (r *RealWorkshop) Exec(cmd ...string) (string, error) {
 	}
 	return string(out), nil
 }
+
+// ExecTo runs cmd inside the workshop with no stdin and writes its standard
+// output to w. On failure the error carries the exit status and the start of
+// the command's standard error output. Unlike Exec it does not log a trace
+// line: it streams potentially large, binary output.
+func (r *RealWorkshop) ExecTo(w io.Writer, cmd ...string) error {
+	args := r.args("exec", append([]string{"--"}, cmd...)...)
+	c := exec.Command("workshop", args...)
+	c.Stdout = w
+	stderr := &limitedBuffer{max: 4096}
+	c.Stderr = stderr
+	if err := c.Run(); err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return fmt.Errorf("%v: %s", err, msg)
+		}
+		return err
+	}
+	return nil
+}
+
+// limitedBuffer is a bytes.Buffer wrapper whose Write stores at most max
+// bytes in total and always reports the full write, so a chatty command
+// cannot exhaust memory through its stderr.
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if room := b.max - b.buf.Len(); room > 0 {
+		if len(p) > room {
+			p = p[:room]
+		}
+		b.buf.Write(p)
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string { return b.buf.String() }
 
 // CopyTo copies a host directory into the workshop via a tar pipe.
 func (r *RealWorkshop) CopyTo(source, dest string) error {

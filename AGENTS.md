@@ -37,8 +37,8 @@ or git side effects back into the pure logic.
 |`internal/additions`|Load/parse the external additions config (`workshop.my.yaml` next to the workshop YAML, or `~/.config/my-workshop/my.yaml`). Pure parsing; file I/O only in `LoadAdditions`. Returns the empty/noop `Config` when no file is found.|
 |`internal/worktree`|Hide/reveal the YAML from git. Shells out to the real `git` binary; degrades to a no-op when git is absent or the path is outside a repo.|
 |`internal/workshop`|The `Workshop` interface with a `RealWorkshop` os/exec implementation; `Provision(ws, spec)`/`Hostname(ws)` orchestrate against any `Workshop`-shaped value. `ParseHostname`, `ParseWorkshopName`, `ParseMountTarget`, and `ParseListStatus` are pure.|
-|`internal/sandbox`|Sandbox registry (XDG data layout, per-sandbox state, active pointer, trusted definition copies), host-side Git for resolving and cloning, and create/list/switch/delete orchestration. Host Git runs against a clone only before its first launch.|
-|`internal/cli`|Flag parsing (`ParseArgs`), sandbox subcommand parsing/dispatch, + `Run(argv, ws, log)`.|
+|`internal/sandbox`|Sandbox registry (XDG data layout, per-sandbox state, active pointer, trusted definition copies), host-side Git for resolving and cloning, create/list/switch/delete orchestration, the verified bundle fetch, and the delete-time unfetched-work check. Host Git runs against a clone only before its first launch; fetch unpacks bundles in a quarantine repository, never against the clone.|
+|`internal/cli`|Flag parsing (`ParseArgs`), sandbox subcommand parsing/dispatch, `git fetch` dispatch, + `Run(argv, ws, log)`.|
 
 ### Seams — preserve them
 
@@ -51,14 +51,14 @@ when you extend the code:
   pass a closure that appends to a slice to capture output. A plain
   `func(string)` literal is assignable to every package's `Logger` type, so
   the CLI threads one printer through all of them.
-- `cli.Run(argv []string, ws workshop.Workshop, log yamlconfig.Logger)` accepts
-  an injected `Workshop` backend (pass `nil` to build the real one) and a
-  logger. `Provision(ws, spec)` / `Hostname(ws)` take the workshop value as an
+  `cli.Run(argv []string, ws workshop.Workshop, log yamlconfig.Logger)` accepts
+  an injected `Workshop` backend (pass `nil` to build the real one) and a logger. `Provision(ws, spec)` / `Hostname(ws)` take the workshop value as an
   argument rather than constructing the real one. `Workshop.ForProject(dir)`
   returns a backend whose every `workshop` invocation carries
   `--project DIR`; the bare flow keeps the unscoped backend. The interface
   also carries project-scoped `Status`, `Start`, `Remove`, and
-  `ResetOwnership`.
+  `ResetOwnership`, and `ExecTo`, which streams a command's stdout out of the
+  workshop into a writer.
 
 If you add a new external dependency (another CLI, network call, etc.), add a
 similar seam and a fake — do not reach for `os/exec` inline in logic that tests
@@ -80,7 +80,11 @@ Instead:
   Project-scoped calls go through `fake.Project(dir)` (also reached via
   `ForProject`): the child simulates status transitions (`State`), the
   definition-count checks and the `.workshop.lock` write on launch, and
-  launch failures via `WithLaunchError(err)`. When you add a new external
+  launch failures via `WithLaunchError(err)`. A project child also runs
+  `ExecTo` commands for real against its directory, with `/project` arguments
+  mapped there and `fakeworkshop.FakeExecEnv` set in the environment; tests
+  prove "never runs on the host" with sentinel hooks that fire only when the
+  variable is absent, plus a positive control. When you add a new external
   integration, follow this pattern: build a fake that simulates the
   observable behaviour, don't mock the call.
 - **Real git for worktree behaviour.** Use the helpers in

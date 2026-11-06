@@ -17,8 +17,9 @@ works. See [usage](usage.md) for that flow.
 
 - [Workshop](https://ubuntu.com/workshop) installed and configured, as for
   the bare flow.
-- `git` on the host: sandbox commands run in your repository and `create`
-  clones it.
+- `git` 2.31 or later on the host: `sandbox` commands run in your repository
+  and `create` clones it, and `git fetch` uses `rev-parse --path-format` and
+  `fetch --no-write-fetch-head`, which need 2.31.
 - `git` inside the workshop for the agent. A clone is a real repository, so
   the usual Workshop base image must provide Git (the standard images do).
 
@@ -28,12 +29,13 @@ works. See [usage](usage.md) for that flow.
 my-workshop sandbox create [NAME] [--from REF] [--base IMAGE]
 my-workshop sandbox list
 my-workshop sandbox switch NAME
-my-workshop sandbox delete NAME --force
+my-workshop sandbox delete NAME [--force]
+my-workshop git fetch [NAME]
 my-workshop sandbox --help
 ```
 
-All sandbox commands act on the Git repository that contains the current
-working directory. Running them outside a Git repository fails with
+All `sandbox` and `git` commands act on the Git repository that contains the
+current working directory. Running them outside a Git repository fails with
 `sandbox commands must be run inside a git repository`, and running them
 inside a sandbox clone fails with a refusal message; my-workshop never runs
 Git in its own data directory.
@@ -89,6 +91,110 @@ the clone lives in `trees/<project>-<name>` and the hostname is
 `fix-login`: `dev.app-fix-login.wp`. When two host directories share a
 basename, later projects get a short hash suffix in their directory names.
 
+## Fetching work from a sandbox
+
+`my-workshop git fetch [NAME]` brings every local branch of a sandbox into
+your repository. `NAME` defaults to the active sandbox. The first argument
+`git` selects this command family, so a workshop YAML literally named `git`
+must be written as `./git` for the deprecated bare command.
+
+```console
+$ my-workshop git fetch
++ workshop list --project /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login --no-headers
+Bundling the branches of sandbox fix-login inside its workshop
+Fetched sandbox fix-login (base 1a2b3c4) into refs/remotes/sandbox/fix-login/:
+  sandbox/fix-login/sandbox/fix-login: new, 3 commits since the base
+    e4f5a6b Fix login redirect
+    9c8d7e6 Merge branch 'parser' into sandbox/fix-login [merge]
+    5d6e7f8 Add parser test [author: Bot <bot@example.com>]
+  sandbox/fix-login/spike: rewritten since the last fetch (was 7a8b9c0), 1 commit since the base
+    compare with: git range-diff 7a8b9c0...0a1b2c3
+    0a1b2c3 Try a different parser
+  sandbox/fix-login/old-idea: no longer in the sandbox; kept at 2b3c4d5
+```
+
+- Branch `B` of sandbox `NAME` lands at `refs/remotes/sandbox/NAME/B`, which
+  Git shows and accepts as `sandbox/NAME/B`. Integrating the work stays a
+  normal Git operation, for example
+  `git merge sandbox/fix-login/sandbox/fix-login`. No host branch, tag,
+  `HEAD`, index, or working-tree file changes, and `FETCH_HEAD` is not
+  written. Each ref update is recorded in the reflog as
+  `my-workshop: fetch from sandbox NAME`.
+- Tags, detached commits, stashes, and other refs are not fetched.
+- A fetch is all or nothing: every branch is checked before any ref moves, and
+  a failed check leaves every host ref unchanged. Unreferenced objects may
+  remain in the host object store until Git's normal garbage collection
+  removes them.
+- Each branch line shows its state relative to the previous successful fetch
+  of this sandbox: `new`, `updated` (fast-forwarded), `unchanged`, or
+  `rewritten since the last fetch (was OLD)` followed by a
+  `compare with: git range-diff OLD...NEW` hint. The line also reports how
+  many commits the branch has on top of the base.
+- Below each branch, every commit in `base..tip` is listed newest first, with
+  flags worth a closer look: `[merge]` for a commit with more than one parent,
+  and `[author: NAME <EMAIL>]` / `[committer: NAME <EMAIL>]` when that
+  identity's email differs from your repository's `user.email` (compared
+  case-insensitively). Without `user.email` the flags are omitted and a final
+  note says so.
+- A branch an earlier fetch brought in but that no longer exists in the sandbox
+  keeps its ref, reported as `no longer in the sandbox; kept at SHORT`.
+  my-workshop never deletes refs under `refs/remotes/sandbox/NAME/`; delete
+  them with `git update-ref -d` when you no longer need them.
+- To keep the transfer small, the bundle leaves out history your repository
+  already has from before the base: the base's parents and their ancestors. A
+  branch whose tip lies entirely in that history is left out of the fetch. If
+  every branch is like that, the full history is bundled instead, and the base
+  rule rejects those branches.
+- **The base rule:** every fetched branch must contain the commit the sandbox
+  was created from (its base). A branch whose history was rewritten or that
+  dropped the base is rejected, together with the whole fetch:
+
+  ```text
+  sandbox "NAME" was not fetched: these branches do not contain its base commit 1a2b3c4:
+    sandbox/NAME (e4f5a6b)
+  Their history was rewritten or the base was dropped. Inspect them inside the workshop; nothing was changed in REPO.
+  ```
+
+- All text that comes from the sandbox — branch names, commit subjects, author
+  and committer identities, error output — is printed with control characters
+  replaced, so a sandbox cannot inject terminal escape sequences.
+
+Failures — in every case no host ref and no recorded state changes:
+
+- The sandbox's directory is gone:
+  `sandbox "NAME" has no directory at PATH; delete it with 'my-workshop sandbox delete NAME'`.
+- The workshop is not `Ready` (for example `Stopped` or `Off`):
+  `the workshop of sandbox "NAME" is STATUS; start it with 'workshop start --project PATH' and retry`.
+  my-workshop does not start it.
+- Your repository has a remote literally named `sandbox`: its remote-tracking
+  refs would collide with `refs/remotes/sandbox/`; rename it with
+  `git remote rename sandbox OTHER`.
+- The base commit no longer exists in your repository: an error naming the
+  base commit.
+- The sandbox has no local branches:
+  `could not create a bundle in sandbox "NAME": the sandbox has no branches`.
+- Bundle creation fails inside the workshop, or the bundle is malformed or
+  needs commits your repository does not have: an error naming the sandbox
+  with the sanitized Git error output.
+- An object in the bundle fails Git's object checks (`fsck`), for example a
+  commit with a malformed author line:
+  `objects from sandbox "NAME" failed verification: …`. The bad objects are
+  not stored in your repository.
+- A namespace ref cannot be written, for example because a kept
+  `sandbox/NAME/a` blocks a new branch `a/b`: the error from the ref update;
+  deleting the kept ref with `git update-ref -d refs/remotes/sandbox/NAME/a`
+  resolves it.
+
+Before the fetch, the sandbox's trusted Workshop definition is restored, as
+`sandbox delete --force` already does, so a sandbox cannot break the fetch by
+deleting, replacing, symlinking, or adding definition files.
+
+Under the hood, the commits leave the sandbox as a Git bundle created by Git
+inside its workshop and streamed out through `workshop exec`. The host
+unpacks the bundle into a scratch quarantine repository, verifies the objects
+there, and only then moves refs (see
+[ADR 0002](adr/0002-verified-bundle-fetch.md)).
+
 ## What is cloned
 
 `create` clones the committed content at `--from`:
@@ -134,13 +240,17 @@ absolute path. Each host repository gets its own project directory:
 <data>/my-workshop/
   projects/<repo>-<hash12>/      one per host repository
     project.json                 which sandbox is active
-    sandboxes/<name>/state.json  name, branch, base commit, definition, created
+    sandboxes/<name>/state.json  name, branch, base commit, definition, created, fetched tips
     sandboxes/<name>/definition.yaml   trusted copy of the generated definition
+    tmp/                         scratch space for fetches, removed after each fetch
     trees/<repo>-<name>/         the clone == Workshop project directory
 ```
 
 The registry and trusted copies sit outside every clone, so an agent cannot
 alter them. The clones are the only directories mounted into workshops.
+`state.json` records the tip of every branch of the last successful fetch
+(`fetched`), outside the clone so the agent cannot alter it; branches that no
+longer exist in the sandbox keep their earlier record.
 
 ## Safety rules
 
@@ -152,6 +262,11 @@ under the agent's control.
   A clone's Git config and hooks execute on the host; a tampered sandbox
   could run commands there. Git commands that inspect a sandbox run inside
   its workshop.
+- **Fetched commits are agent-authored.** `git fetch` verifies object
+  integrity and that every branch still contains the base; it does not judge
+  intent. Review the flagged commits before merging, building, or running
+  them on the host. Fetching never runs anything from the sandbox on the
+  host.
 - **Do not run `workshop launch` or `workshop refresh` in a clone after
   editing its definition** unless you have reviewed the file: you would be
   launching agent-authored configuration on the host.
@@ -160,24 +275,43 @@ under the agent's control.
 
 ## Deleting a sandbox
 
-`my-workshop sandbox delete NAME` refuses until you add `--force`:
+`my-workshop sandbox delete NAME` (without `--force`) checks the sandbox from
+inside its workshop and deletes it when nothing would be lost:
+
+- every sandbox branch tip is a commit your repository already has and that is
+  an ancestor of (or equal to) the base or of a tip recorded by a previous
+  successful fetch of this sandbox; and
+- `git status --porcelain` inside the workshop prints nothing. That means no
+  uncommitted changes and no untracked, non-ignored files.
+
+A fresh sandbox that nobody changed can therefore be deleted without
+`--force`. The check needs a running workshop: when it is not `Ready`, delete
+refuses with
+`cannot check sandbox "NAME" for unfetched work because its workshop is STATUS; start it with 'workshop start --project PATH', or re-run with --force to delete it anyway.`
+and never starts it.
+
+Otherwise it refuses and changes nothing:
 
 ```text
-Deleting sandbox "NAME" permanently removes its workshop and its clone at PATH,
-including any commits and files that have not been copied out of it.
-Re-run with --force to delete it.
+Sandbox "fix-login" has work that has not been fetched:
+  branch sandbox/fix-login (e4f5a6b) has commits that have not been fetched
+  the working tree has uncommitted changes or untracked files
+Fetch commits with 'my-workshop git fetch fix-login', or re-run with --force to delete it anyway.
 ```
 
-With `--force`, my-workshop: restores the trusted definition and removes any
-other definition files in the clone (an agent cannot block removal by
-deleting, replacing, symlinking, or adding them, and the restore never
-writes through a symlink); starts a stopped workshop and resets ownership of
-`/project` so agent-created root-owned files do not block deletion; removes
-the workshop; then deletes the clone and forgets the sandbox. The output is
-`Deleted sandbox "NAME".`
+With `--force`, my-workshop deletes regardless: it restores the trusted
+definition and removes any other definition files in the clone (an agent
+cannot block removal by deleting, replacing, symlinking, or adding them, and
+the restore never writes through a symlink); starts a stopped workshop and
+resets ownership of `/project` so agent-created root-owned files do not block
+deletion; removes the workshop; then deletes the clone and forgets the
+sandbox. The output is `Deleted sandbox "NAME".`
 
-A stopped workshop is started first; a never-launched workshop (`Off`) is
-not removed.
+A stopped workshop is started first (only with `--force`); a never-launched
+workshop (`Off`) is not removed. When the clone directory is already gone,
+nothing can be lost, so deletion succeeds without `--force`. Namespace refs
+and objects fetched from the sandbox stay in your repository after the
+sandbox is deleted.
 
 ## Recovery
 
@@ -185,6 +319,19 @@ not removed.
   error): the sandbox stays registered and active. Inspect it with
   `workshop info --project PATH`, fix the cause, and remove it with
   `my-workshop sandbox delete NAME --force`.
+- **`git fetch` rejected: a branch does not contain the base**: inspect the
+  sandbox's history from inside its workshop
+  (`workshop exec --project PATH -- git -C /project log --oneline --graph --all`),
+  fix the branch there or delete it, then fetch again. Nothing in your
+  repository was changed.
+- **`git fetch` rejected: verification failed** (`objects from sandbox …
+  failed verification`): the sandbox produced Git objects that fail `fsck`.
+  Treat the sandbox as compromised; the objects were not stored.
+- **`git fetch` rejected: a ref update conflict**: a kept namespace ref
+  blocks the update. Delete it with
+  `git update-ref -d refs/remotes/sandbox/NAME/BRANCH` and fetch again.
+- **`git fetch` says the workshop is not `Ready`**: start it with
+  `workshop start --project PATH` and retry; my-workshop does not start it.
 - **`delete --force` could not delete the directory**: files created inside
   the workshop can be owned by root on the host and block `rm -rf`. Remove
   the directory manually (for example `sudo rm -rf PATH`), then run
@@ -199,9 +346,9 @@ not removed.
 
 ## Limits
 
-- Commits do not move by themselves yet. Moving work between a sandbox and
-  your repository (`git fetch`/`git push` with verification) is a later
-  change; until then, treat everything in a sandbox as deletable.
+- my-workshop fetches commits out of a sandbox into a remote-tracking
+  namespace, but does not yet move host commits into one or transfer untracked
+  files. Tags and detached commits are not fetched.
 - One workshop per sandbox; no sharing.
 - Projects whose clone defines more than one workshop are rejected.
 - Sandboxes are tied to the repository's absolute path; moving the

@@ -2,9 +2,14 @@
 package fakeworkshop
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/bjornt/my-workshop/internal/workshop"
 )
@@ -14,7 +19,11 @@ import (
 // Project(dir) model a project-scoped CLI (`--project DIR`) and simulate the
 // project-directory effects observed on the real CLI: launch needs exactly one
 // definition and writes `.workshop.lock`, multiple definitions make name-less
-// commands fail, and status transitions between Off, Ready, and Stopped.
+// commands fail, and status transitions between Off, Ready, and Stopped. A
+// project child runs ExecTo commands for real against its directory, with
+// `/project` arguments mapped to the directory and FakeExecEnv set in the
+// environment, so tests can drive real Git as if it ran inside the workshop.
+// Exec keeps returning canned output.
 type FakeWorkshop struct {
 	Calls       [][]string
 	Copies      [][2]string
@@ -188,6 +197,54 @@ func (f *FakeWorkshop) Exec(cmd ...string) (string, error) {
 		return f.IP + " 192.168.0.1 \n", nil
 	}
 	return "", nil
+}
+
+// FakeExecEnv is set to "1" in the environment of every command a project
+// fake runs on behalf of `workshop exec`. Tests use it to tell "inside the
+// workshop" from "on the host": a planted hook that writes a sentinel only
+// when the variable is absent proves the host never ran it.
+const FakeExecEnv = "MY_WORKSHOP_FAKE_EXEC"
+
+// ExecTo records the exec call and, on a project child, runs the command for
+// real against the fake's directory: arguments equal to /project or starting
+// with /project/ are mapped there, and FakeExecEnv=1 is added to the
+// environment. A root fake records the call and runs nothing.
+func (f *FakeWorkshop) ExecTo(w io.Writer, cmd ...string) error {
+	f.Calls = append(f.Calls, append([]string{"exec"}, cmd...))
+	if f.Dir == "" {
+		return nil
+	}
+	if err := f.checkProject(); err != nil {
+		return err
+	}
+	if f.State != "Ready" {
+		return errors.New("workshop not ready")
+	}
+	mapped := make([]string, 0, len(cmd))
+	mapped = append(mapped, cmd[0])
+	for _, arg := range cmd[1:] {
+		switch {
+		case arg == "/project":
+			mapped = append(mapped, f.Dir)
+		case strings.HasPrefix(arg, "/project/"):
+			mapped = append(mapped, f.Dir+arg[len("/project"):])
+		default:
+			mapped = append(mapped, arg)
+		}
+	}
+	c := exec.Command(mapped[0], mapped[1:]...)
+	c.Dir = f.Dir
+	c.Env = append(os.Environ(), FakeExecEnv+"=1")
+	c.Stdout = w
+	var stderr bytes.Buffer
+	c.Stderr = &stderr
+	if err := c.Run(); err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return fmt.Errorf("%v: %s", err, msg)
+		}
+		return err
+	}
+	return nil
 }
 
 // Status returns the workshop state; a project-scoped fake first verifies the

@@ -394,6 +394,78 @@ func TestBareRunWarnsAboutDeprecation(t *testing.T) {
 	})
 }
 
+func TestGitDispatch(t *testing.T) {
+	t.Run("no args shows usage", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"git"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), "usage: my-workshop git") {
+			t.Fatalf("error should contain the git usage, got: %v", err)
+		}
+	})
+
+	t.Run("help prints usage and succeeds", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		if err := Run([]string{"git", "--help"}, fakeworkshop.New(), log); err != nil {
+			t.Fatalf("git --help: %v", err)
+		}
+	})
+
+	t.Run("unknown command", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"git", "bogus"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), `unknown git command "bogus"`) {
+			t.Fatalf("error should report the unknown command, got: %v", err)
+		}
+	})
+
+	t.Run("too many positionals", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"git", "fetch", "a", "b"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), "usage: my-workshop git fetch") {
+			t.Fatalf("error should contain the fetch usage, got: %v", err)
+		}
+	})
+}
+
+func TestGitFetchEndToEnd(t *testing.T) {
+	newSandboxRepo(t, "workshop.yaml")
+	gitenv.CommitFile(t, ".", "README.md", "hi\n") // the base needs a parent for the incremental bundle
+	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
+
+	log, _ := logger()
+	if err := Run([]string{"sandbox", "create", "fix", "--from", "HEAD"}, fake, log); err != nil {
+		t.Fatalf("sandbox create: %v", err)
+	}
+
+	p, err := sandbox.OpenProject(".")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	tree := p.TreeDir("fix")
+	if err := os.WriteFile(filepath.Join(tree, "a.txt"), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "add", "--", "a.txt")
+	gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-m", "a")
+
+	log, logs := logger()
+	if err := Run([]string{"git", "fetch"}, fake, log); err != nil {
+		t.Fatalf("git fetch: %v", err)
+	}
+	if !slices.ContainsFunc(logs(), func(l string) bool { return strings.HasPrefix(l, "Fetched sandbox fix") }) {
+		t.Fatalf("logs should contain the fetch report, got %v", logs())
+	}
+	treeHead := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "HEAD"))
+	hostRef := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "refs/remotes/sandbox/fix/sandbox/fix"))
+	if hostRef != treeHead {
+		t.Fatalf("host ref = %q, want tree HEAD %q", hostRef, treeHead)
+	}
+}
+
 func TestSandboxDispatch(t *testing.T) {
 	t.Run("list in a fresh repo", func(t *testing.T) {
 		newSandboxRepo(t, "workshop.yaml")
@@ -449,8 +521,21 @@ func TestSandboxEndToEnd(t *testing.T) {
 		t.Fatalf("list should mark fix as active and Ready, got %v", logs())
 	}
 
+	// The agent has unfetched work in the sandbox, so delete must still
+	// refuse without --force.
+	p, err := sandbox.OpenProject(".")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	tree := p.TreeDir("fix")
+	if err := os.WriteFile(filepath.Join(tree, "work.txt"), []byte("w\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "add", "--", "work.txt")
+	gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-m", "work")
+
 	log, _ = logger()
-	err := Run([]string{"sandbox", "delete", "fix"}, fake, log)
+	err = Run([]string{"sandbox", "delete", "fix"}, fake, log)
 	if err == nil || !strings.Contains(err.Error(), "--force") {
 		t.Fatalf("delete without force should refuse, got: %v", err)
 	}

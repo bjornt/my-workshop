@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -12,8 +13,19 @@ import (
 // runGit runs a git command in dir and returns its stdout. On failure the
 // error carries the command and the captured stderr.
 func runGit(dir string, args ...string) (string, error) {
+	return runGitIn(dir, nil, args...)
+}
+
+// runGitInput runs a git command in dir with input on its standard input and
+// returns its stdout.
+func runGitInput(dir, input string, args ...string) (string, error) {
+	return runGitIn(dir, strings.NewReader(input), args...)
+}
+
+func runGitIn(dir string, stdin io.Reader, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
+	cmd.Stdin = stdin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -21,6 +33,29 @@ func runGit(dir string, args ...string) (string, error) {
 		return "", fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.String(), nil
+}
+
+// hasCommit reports whether repo contains the commit sha.
+func hasCommit(repo, sha string) bool {
+	_, err := runGit(repo, "cat-file", "-e", sha+"^{commit}")
+	return err == nil
+}
+
+// isAncestor reports whether a is an ancestor of, or equal to, b in repo.
+// Git signals "no" with exit status 1; anything else is an error.
+func isAncestor(repo, a, b string) (bool, error) {
+	cmd := exec.Command("git", "merge-base", "--is-ancestor", a, b)
+	cmd.Dir = repo
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return false, nil
+		}
+		return false, fmt.Errorf("git merge-base --is-ancestor %s %s: %v: %s", a, b, err, strings.TrimSpace(stderr.String()))
+	}
+	return true, nil
 }
 
 // canonical resolves a path to its absolute, symlink-free form. Paths that
