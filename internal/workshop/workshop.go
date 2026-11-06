@@ -2,6 +2,8 @@
 package workshop
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -31,6 +33,18 @@ type Workshop interface {
 	Connect(plug, slot string) error
 	Info() (string, bool) // (output, ok); ok=false == Python None
 	Exec(cmd ...string) (string, error)
+	// Status returns the STATUS column for the project's workshop as reported by
+	// `workshop list --no-headers` (e.g. "Ready", "Stopped", "Off").
+	Status() (string, error)
+	// Start runs `workshop start`.
+	Start() error
+	// Remove runs `workshop remove`.
+	Remove() error
+	// ResetOwnership runs `chown -R 1000:1000 /project` as root inside the
+	// workshop so the host user can delete files created there.
+	ResetOwnership() error
+	// ForProject returns a backend whose commands target the project directory dir.
+	ForProject(dir string) Workshop
 }
 
 // Logger is the side-effect seam used to emit command trace lines.
@@ -155,9 +169,12 @@ func Provision(ws Workshop, spec ProvisionSpec) (string, error) {
 }
 
 // RealWorkshop is a Workshop implementation that shells out to the real
-// `workshop` and `tar` binaries.
+// `workshop` and `tar` binaries. An empty project targets Workshop's own
+// project discovery (the bare flow); a nonempty project is passed to every
+// invocation as `--project DIR`.
 type RealWorkshop struct {
-	log Logger
+	log     Logger
+	project string
 }
 
 // NewRealWorkshop returns a RealWorkshop using the supplied logger.
@@ -169,29 +186,50 @@ func NewRealWorkshop(log Logger) *RealWorkshop {
 	return &RealWorkshop{log: log}
 }
 
+// args builds the arguments for a `workshop` subcommand, inserting
+// `--project DIR` immediately after the subcommand when a project is set.
+// Flags must precede any `--` separator, so this helper belongs at the front
+// of every argument list.
+func (r *RealWorkshop) args(sub string, rest ...string) []string {
+	if r.project != "" {
+		return append([]string{sub, "--project", r.project}, rest...)
+	}
+	return append([]string{sub}, rest...)
+}
+
+// ForProject returns a backend whose commands target the project directory dir.
+func (r *RealWorkshop) ForProject(dir string) Workshop {
+	return &RealWorkshop{log: r.log, project: dir}
+}
+
 func (r *RealWorkshop) run(args ...string) error {
 	r.log("+ workshop " + strings.Join(args, " "))
 	return exec.Command("workshop", args...).Run()
 }
 
 // Launch runs `workshop launch` and waits for it to finish.
-func (r *RealWorkshop) Launch() error { return r.run("launch") }
+func (r *RealWorkshop) Launch() error { return r.run(r.args("launch")...) }
 
 // Connect runs `workshop connect <plug> <slot>`.
-func (r *RealWorkshop) Connect(plug, slot string) error { return r.run("connect", plug, slot) }
+func (r *RealWorkshop) Connect(plug, slot string) error {
+	return r.run(r.args("connect", plug, slot)...)
+}
 
 // Info returns the output of `workshop info`, or ("", false) on failure.
 func (r *RealWorkshop) Info() (string, bool) {
-	out, err := exec.Command("workshop", "info").Output()
+	out, err := exec.Command("workshop", r.args("info")...).Output()
 	if err != nil {
 		return "", false
 	}
 	return string(out), true
 }
 
-// Exec runs a command inside the workshop and returns its stdout.
+// Exec runs a command inside the workshop and returns its stdout. The command
+// is separated by `--` so Workshop cannot confuse it with one of its own
+// subcommands (Workshop 0.9.9 rejects `workshop exec hostname -I` when not
+// run interactively).
 func (r *RealWorkshop) Exec(cmd ...string) (string, error) {
-	args := append([]string{"exec"}, cmd...)
+	args := r.args("exec", append([]string{"--"}, cmd...)...)
 	out, err := exec.Command("workshop", args...).Output()
 	if err != nil {
 		return "", err
@@ -201,10 +239,11 @@ func (r *RealWorkshop) Exec(cmd ...string) (string, error) {
 
 // CopyTo copies a host directory into the workshop via a tar pipe.
 func (r *RealWorkshop) CopyTo(source, dest string) error {
-	r.log("+ tar -cf - -C " + source + " . | workshop exec -- tar -xf - -C " + dest)
+	recvArgs := r.args("exec", "--", "tar", "-xf", "-", "-C", dest)
+	r.log("+ tar -cf - -C " + source + " . | workshop " + strings.Join(recvArgs, " "))
 
 	tarCmd := exec.Command("tar", "-cf", "-", "-C", source, ".")
-	recvCmd := exec.Command("workshop", "exec", "--", "tar", "-xf", "-", "-C", dest)
+	recvCmd := exec.Command("workshop", recvArgs...)
 
 	pipe, err := tarCmd.StdoutPipe()
 	if err != nil {
@@ -231,6 +270,46 @@ func (r *RealWorkshop) CopyTo(source, dest string) error {
 		return recvErr
 	}
 	return nil
+}
+
+// Start runs `workshop start`.
+func (r *RealWorkshop) Start() error { return r.run(r.args("start")...) }
+
+// Remove runs `workshop remove`.
+func (r *RealWorkshop) Remove() error { return r.run(r.args("remove")...) }
+
+// ResetOwnership runs `chown -R 1000:1000 /project` as root inside the
+// workshop so the host user can delete files created there.
+func (r *RealWorkshop) ResetOwnership() error {
+	return r.run(r.args("exec", "--uid", "0", "--", "chown", "-R", "1000:1000", "/project")...)
+}
+
+// Status returns the STATUS column for the project's workshop as reported by
+// `workshop list --no-headers` (e.g. "Ready", "Stopped", "Off").
+func (r *RealWorkshop) Status() (string, error) {
+	args := r.args("list", "--no-headers")
+	r.log("+ workshop " + strings.Join(args, " "))
+
+	cmd := exec.Command("workshop", args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("workshop list: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return ParseListStatus(stdout.String())
+}
+
+// ParseListStatus extracts the STATUS column from `workshop list --no-headers`
+// output: the second field of the first line that has at least two fields.
+func ParseListStatus(out string) (string, error) {
+	for _, line := range lines(out) {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 {
+			return fields[1], nil
+		}
+	}
+	return "", errors.New("workshop list reported no workshop")
 }
 
 // expandUser mirrors Python's os.path.expanduser for leading `~` and `~/...`.

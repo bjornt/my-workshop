@@ -768,3 +768,74 @@ func TestEnsureNewline(t *testing.T) {
 		t.Errorf("line 1 changed to %q", lines[1])
 	}
 }
+
+func TestFindDefinitions(t *testing.T) {
+	write := func(root, rel, content string) {
+		t.Helper()
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{
+			name:  "none",
+			files: map[string]string{},
+			want:  nil,
+		},
+		{
+			name:  "root_only",
+			files: map[string]string{"workshop.yaml": "x"},
+			want:  []string{"workshop.yaml"},
+		},
+		{
+			name:  "single_workshop_file",
+			files: map[string]string{".workshop/dev.yaml": "x"},
+			want:  []string{".workshop/dev.yaml"},
+		},
+		{
+			name: "root_plus_workshop",
+			files: map[string]string{
+				"workshop.yaml":     "x",
+				".workshop/dev.yml": "x",
+			},
+			want: []string{"workshop.yaml", ".workshop/dev.yml"},
+		},
+		{
+			name: "two_workshop_files_sorted",
+			files: map[string]string{
+				".workshop/b.yaml": "x",
+				".workshop/a.yml":  "x",
+			},
+			want: []string{".workshop/a.yml", ".workshop/b.yaml"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			for rel, content := range tt.files {
+				write(root, rel, content)
+			}
+			got, err := FindDefinitions(root)
+			if err != nil {
+				t.Fatalf("FindDefinitions: %v", err)
+			}
+			if len(got) != len(tt.want) {
+				t.Fatalf("FindDefinitions = %v, want %v", got, tt.want)
+			}
+			for i := range tt.want {
+				if got[i] != tt.want[i] {
+					t.Errorf("FindDefinitions[%d] = %q, want %q", i, got[i], tt.want[i])
+				}
+			}
+		})
+	}
+}

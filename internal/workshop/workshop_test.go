@@ -460,7 +460,9 @@ func TestRealWorkshop_InfoError(t *testing.T) {
 }
 
 func TestRealWorkshop_Exec(t *testing.T) {
-	installFakeWorkshop(t, "case \"$1\" in\n  exec) shift; exec \"$@\" ;;\nesac\nexit 1")
+	// Exec passes "--" before the command (Workshop 0.9.9 requires it), so the
+	// stub skips it like the real CLI does.
+	installFakeWorkshop(t, "case \"$1\" in\n  exec) shift; if [ \"$1\" = \"--\" ]; then shift; fi; exec \"$@\" ;;\nesac\nexit 1")
 
 	real := workshop.NewRealWorkshop(func(string) {})
 	out, err := real.Exec("echo", "workshop-output")
@@ -580,5 +582,57 @@ func (e *emptyExecWorkshop) Exec(...string) (string, error) { return "   ", nil 
 func TestHostnameReturnsEmptyWhenNoIPFields(t *testing.T) {
 	if got := workshop.Hostname(&emptyExecWorkshop{}); got != "" {
 		t.Errorf("Hostname = %q, want empty", got)
+	}
+}
+
+func TestParseListStatus(t *testing.T) {
+	tests := []struct {
+		name    string
+		out     string
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "ready_row",
+			out:  "dev  Ready  -\n",
+			want: "Ready",
+		},
+		{
+			name: "off_row",
+			out:  "dev  Off  -\n",
+			want: "Off",
+		},
+		{
+			name: "leading_blank_lines_are_skipped",
+			out:  "\n \ndev  Ready  -\n",
+			want: "Ready",
+		},
+		{
+			name:    "empty_output",
+			out:     "",
+			wantErr: true,
+		},
+		{
+			name:    "row_without_status_column",
+			out:     "garbage\n",
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := workshop.ParseListStatus(tt.out)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("ParseListStatus(%q) = %q, want error", tt.out, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseListStatus(%q): %v", tt.out, err)
+			}
+			if got != tt.want {
+				t.Errorf("ParseListStatus(%q) = %q, want %q", tt.out, got, tt.want)
+			}
+		})
 	}
 }

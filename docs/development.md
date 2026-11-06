@@ -46,6 +46,7 @@ can edit and hide configuration, launch Workshop, and provision host data.
 | [`internal/yamlconfig`](../internal/yamlconfig/yamlconfig.go) | Discovers the Workshop YAML and performs line-oriented rendering and additive editing. No subprocess calls. |
 | [`internal/worktree`](../internal/worktree/worktree.go) | Uses the real Git binary for tracked-file flags and local excludes, with best-effort behavior when Git is unavailable. |
 | [`internal/workshop`](../internal/workshop/workshop.go) | Defines the external-tool interface, provisioning orchestration, info parsers, and the `os/exec` backend for Workshop and tar. |
+| [`internal/sandbox`](../internal/sandbox/) | The sandbox registry (XDG data layout, per-sandbox state, active pointer, trusted definition copies), host-side Git for resolving and cloning, and the create/list/switch/delete orchestration. Host Git runs against a clone only before its first launch. |
 | [`internal/testsupport`](../internal/testsupport/) | Shared fake Workshop backend and real-Git/scratch-directory helpers. |
 
 These are internal packages, not a public library API. Keep parsing and editing
@@ -56,21 +57,37 @@ preservation limits are documented in the [configuration reference](configuratio
 ## Testing seams and conventions
 
 - `cli.Run(argv, ws, log)` accepts an injected `workshop.Workshop`. Passing `nil`
-  selects the real backend.
+  selects the real backend. The same argument dispatches `sandbox …`
+  subcommands to `internal/sandbox`.
 - `workshop.Provision(ws, spec)` and `workshop.Hostname(ws)` accept a backend
   rather than constructing one internally. The interface covers launch,
-  directory copy, connection, info, and command execution.
+  directory copy, connection, info, and command execution, plus project-scoped
+  `Status`, `Start`, `Remove`, and `ResetOwnership`;
+  `Workshop.ForProject(dir)` returns a backend whose every `workshop`
+  invocation carries `--project DIR` (the bare flow keeps the unscoped
+  backend).
 - Side-effecting paths accept `Logger` functions (`func(string)`). Tests capture
   their output with a closure rather than redirecting process stdout. CLI help
   is printed directly by flag parsing.
 - Use [`fakeworkshop.New`](../internal/testsupport/fakeworkshop/fakeworkshop.go)
   for the external Workshop seam. It supplies info/hostname data and records
   provisioning operations; it does not launch a container or transfer files.
+  Project fakes (`fake.Project(dir)`, also reached through `ForProject`)
+  simulate the project-directory effects of the real CLI: `Status` states
+  (`State`: `Off`/`Ready`/`Stopped`, with `start`/`remove`/`reset_ownership`
+  transitions), the definition-count checks (`not a project` / `multiple
+  workshops found`), the `.workshop.lock` file written by a successful
+  launch, and injected launch failures via `WithLaunchError`. Calls are
+  recorded on the fake they were received by.
 - Use [`gitenv.NewRepo`](../internal/testsupport/gitenv/gitenv.go) to verify actual
   Git behavior and `gitenv.NewTmp` for scratch working directories. The helpers
   restore the original directory during cleanup. They change process-wide state:
   do not parallelize tests that use them. Do not use `t.Chdir`, which requires
   Go 1.24.
+- Sandbox tests must isolate the user data directory with
+  `t.Setenv("XDG_DATA_HOME", t.TempDir())` (and `HOME` where additions lookup
+  matters) so they never touch the real `~/.local/share`; see
+  [`internal/sandbox/sandbox_test.go`](../internal/sandbox/sandbox_test.go).
 
 Tests live beside the implementation in `*_test.go`. Assert observable behavior,
 errors, boundaries, and recovery rather than implementation details. Do not mock

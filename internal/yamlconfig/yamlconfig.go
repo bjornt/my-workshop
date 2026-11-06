@@ -281,6 +281,34 @@ func FindYAML(explicit string) (string, error) {
 	return "workshop.yaml", nil
 }
 
+// FindDefinitions returns the slash-separated workshop definition paths under
+// root, relative to root: the root workshop.yaml when it exists, plus the
+// sorted .workshop/*.yaml and .workshop/*.yml matches.
+func FindDefinitions(root string) ([]string, error) {
+	var defs []string
+	if _, err := os.Lstat(filepath.Join(root, "workshop.yaml")); err == nil {
+		defs = append(defs, "workshop.yaml")
+	}
+
+	var candidates []string
+	for _, pattern := range []string{filepath.Join(".workshop", "*.yaml"), filepath.Join(".workshop", "*.yml")} {
+		matches, err := filepath.Glob(filepath.Join(root, pattern))
+		if err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, matches...)
+	}
+	sort.Strings(candidates)
+	for _, match := range candidates {
+		rel, err := filepath.Rel(root, match)
+		if err != nil {
+			return nil, err
+		}
+		defs = append(defs, filepath.ToSlash(rel))
+	}
+	return defs, nil
+}
+
 // EnsureYAML creates path from the template, or merges in missing required SDKs.
 // It logs via log and preserves exact bytes when nothing changes.
 func EnsureYAML(path, base string, sdks []SDKSpec, log Logger) error {

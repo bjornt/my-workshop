@@ -35,12 +35,16 @@ func ParseArgs(argv []string) (Args, error) {
 			".git/info/exclude entry for an untracked one.")
 
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "usage: %s [--base IMAGE] [--revert] [PATH]\n\n", fs.Name())
+		fmt.Fprintf(fs.Output(), "usage: %s [--base IMAGE] [--revert] [PATH]\n", fs.Name())
+		fmt.Fprintf(fs.Output(), "       %s sandbox <command> ...\n\n", fs.Name())
 		fmt.Fprint(fs.Output(), "Bootstrap, ignore, and start a workshop environment.\n\n")
 		fmt.Fprint(fs.Output(), "Wraps the standard 'workshop' launch flow so a project's git-tracked\n")
 		fmt.Fprint(fs.Output(), "workshop YAML can be augmented with the SDKs this developer needs without\n")
 		fmt.Fprint(fs.Output(), "ever appearing as a local modification in git.\n\n")
 		fmt.Fprint(fs.Output(), "Use --revert to stop ignoring the YAML.\n\n")
+		fmt.Fprint(fs.Output(), "Running without a command is deprecated; use 'my-workshop sandbox create'.\n\n")
+		fmt.Fprint(fs.Output(), "Commands:\n")
+		fmt.Fprint(fs.Output(), "  sandbox    Manage isolated sandboxes (see 'my-workshop sandbox --help')\n\n")
 		fmt.Fprint(fs.Output(), "Positional arguments:\n")
 		fmt.Fprint(fs.Output(), "  PATH    Path to the workshop YAML file ")
 		fmt.Fprint(fs.Output(), "(default: auto-detect workshop.yaml or a single file under .workshop/)\n\n")
@@ -51,7 +55,7 @@ func ParseArgs(argv []string) (Args, error) {
 	// Python argparse allows flags to appear after positional arguments; the
 	// stdlib flag package stops at the first non-flag by default. Reorder so
 	// that flags and their values precede any positional PATH argument.
-	ordered := intersperseFlags(argv)
+	ordered := intersperseFlags(argv, "base")
 
 	if err := fs.Parse(ordered); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -68,9 +72,16 @@ func ParseArgs(argv []string) (Args, error) {
 }
 
 // intersperseFlags moves all flag arguments (and their associated values)
-// before positional arguments so that --revert after PATH is handled like
-// Python argparse.
-func intersperseFlags(argv []string) []string {
+// before positional arguments so that flags after a positional are handled
+// like Python argparse. Each named value flag consumes the next argument when
+// it is not written as --flag=value; both -x and --x spellings are matched.
+func intersperseFlags(argv []string, valueFlags ...string) []string {
+	consumesValue := make(map[string]bool, 2*len(valueFlags))
+	for _, name := range valueFlags {
+		consumesValue["--"+name] = true
+		consumesValue["-"+name] = true
+	}
+
 	var flags, positional []string
 	for i := 0; i < len(argv); i++ {
 		arg := argv[i]
@@ -80,9 +91,10 @@ func intersperseFlags(argv []string) []string {
 		}
 
 		flags = append(flags, arg)
-		// The base flag consumes the next argument when it is not written
-		// as --base=value.
-		if (arg == "--base" || arg == "-base") && i+1 < len(argv) {
+		if eq := strings.IndexByte(arg, '='); eq >= 0 {
+			continue // --flag=value carries its own value
+		}
+		if consumesValue[arg] && i+1 < len(argv) {
 			flags = append(flags, argv[i+1])
 			i++
 		}
@@ -94,6 +106,15 @@ func intersperseFlags(argv []string) []string {
 func Run(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
 	prog := "my-workshop"
 
+	var backend workshop.Workshop = ws
+	if backend == nil {
+		backend = workshop.NewRealWorkshop(workshop.Logger(log))
+	}
+
+	if len(argv) > 0 && argv[0] == "sandbox" {
+		return runSandbox(argv[1:], backend, log)
+	}
+
 	args, err := ParseArgs(argv)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -101,6 +122,9 @@ func Run(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
 		}
 		return err
 	}
+
+	log("Warning: running my-workshop without a command is deprecated; " +
+		"use 'my-workshop sandbox create' to work in an isolated sandbox instead.")
 
 	path, err := yamlconfig.FindYAML(args.YAML)
 	if err != nil {
@@ -139,11 +163,6 @@ func Run(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
 	worktree.HideInWorktree(path, prog, worktree.Logger(log))
 	if additionsPath != "" {
 		worktree.HideInWorktree(additionsPath, prog, worktree.Logger(log))
-	}
-
-	var backend workshop.Workshop = ws
-	if backend == nil {
-		backend = workshop.NewRealWorkshop(workshop.Logger(log))
 	}
 
 	host, err := workshop.Provision(backend, cfg.Provision)

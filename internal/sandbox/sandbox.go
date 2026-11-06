@@ -1,0 +1,355 @@
+package sandbox
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/bjornt/my-workshop/internal/additions"
+	"github.com/bjornt/my-workshop/internal/workshop"
+	"github.com/bjornt/my-workshop/internal/worktree"
+	"github.com/bjornt/my-workshop/internal/yamlconfig"
+)
+
+// Logger is the side-effect seam used for user-facing messages.
+type Logger func(string)
+
+// CreateOptions configures Create.
+type CreateOptions struct {
+	Name string // optional; the lowest free sandbox-N is chosen when empty
+	From string // optional; HEAD when empty
+	Base string // optional; overrides the additions base for a generated definition
+}
+
+// shortSHA abbreviates a full commit SHA for display.
+func shortSHA(commit string) string {
+	if len(commit) > 7 {
+		return commit[:7]
+	}
+	return commit
+}
+
+// Create clones the host repository at opts.From into a new sandbox, prepares
+// and hides its Workshop definition from Git, keeps a trusted copy of it,
+// launches and provisions the sandbox's workshop, and makes the sandbox
+// active.
+func (p *Project) Create(opts CreateOptions, ws workshop.Workshop, log Logger) error {
+	name := opts.Name
+	if name == "" {
+		chosen, err := p.nextName()
+		if err != nil {
+			return err
+		}
+		name = chosen
+	} else if err := ValidName(name); err != nil {
+		return err
+	}
+
+	stateDir := p.stateDir(name)
+	tree := p.TreeDir(name)
+	for _, path := range []string{stateDir, tree} {
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("sandbox %q already exists", name)
+		}
+	}
+
+	from := opts.From
+	if from == "" {
+		from = "HEAD"
+	}
+	commit, err := resolveCommit(p.Repo, from)
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(filepath.Join(p.Dir, "trees"), 0o700); err != nil {
+		return err
+	}
+
+	registered := false
+	defer func() {
+		if !registered {
+			os.RemoveAll(tree)
+			os.RemoveAll(stateDir)
+		}
+	}()
+
+	log(fmt.Sprintf("Cloning %s at %s into %s", p.Repo, shortSHA(commit), tree))
+	if err := cloneInto(p.Repo, commit, tree, "sandbox/"+name); err != nil {
+		return err
+	}
+
+	defs, err := yamlconfig.FindDefinitions(tree)
+	if err != nil {
+		return err
+	}
+	var rel string
+	switch {
+	case len(defs) > 1:
+		return fmt.Errorf("sandbox projects with multiple workshop definitions are not supported: %s", strings.Join(defs, ", "))
+	case len(defs) == 1:
+		rel = defs[0]
+	default:
+		rel = "workshop.yaml"
+	}
+
+	// Additions are read only from the host side: beside the definition's
+	// location in the host repository, or the global file. A additions file
+	// inside the clone is never read.
+	hostDef := filepath.Join(p.Repo, filepath.FromSlash(rel))
+	addPath := additions.FindAdditions(hostDef)
+	if addPath != "" {
+		log("Using additions config: " + addPath)
+	} else {
+		log("No additions config found; running as noop.")
+	}
+	cfg, _ := additions.LoadAdditions(hostDef)
+
+	base := opts.Base
+	if base == "" {
+		base = cfg.Base
+	}
+	if base == "" {
+		base = "ubuntu@24.04"
+	}
+
+	if err := yamlconfig.EnsureYAML(filepath.Join(tree, filepath.FromSlash(rel)), base, cfg.SDKs, yamlconfig.Logger(log)); err != nil {
+		return err
+	}
+
+	if err := worktree.HideIn(tree, rel); err != nil {
+		return err
+	}
+	if err := worktree.HideIn(tree, ".workshop.lock"); err != nil {
+		return err
+	}
+
+	defData, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(rel)))
+	if err != nil {
+		return err
+	}
+	if err := p.writeFileAtomic(p.trustedDefinition(name), defData); err != nil {
+		return err
+	}
+	if err := p.save(State{
+		Name:       name,
+		Branch:     "sandbox/" + name,
+		Base:       commit,
+		Definition: rel,
+		Created:    time.Now().UTC(),
+	}); err != nil {
+		return err
+	}
+	if err := p.setActive(name); err != nil {
+		return err
+	}
+	registered = true
+
+	host, err := workshop.Provision(ws.ForProject(tree), cfg.Provision)
+	if err != nil {
+		return fmt.Errorf("sandbox %q was created at %s, but its workshop could not be set up: %w\n"+
+			"Inspect it with 'workshop info --project %s', or remove it with 'my-workshop sandbox delete %s --force'.",
+			name, tree, err, tree, name)
+	}
+
+	log(fmt.Sprintf("Sandbox %s is ready on branch sandbox/%s (base %s) and is now the active sandbox.", name, name, shortSHA(commit)))
+	hint := "To connect, use 'workshop shell --project " + tree + "'"
+	if host != "" {
+		hint += " or 'ssh workshop@" + host + "'"
+	}
+	log(hint)
+	return nil
+}
+
+// Entry is one sandbox in a List.
+type Entry struct {
+	Name   string
+	Status string
+	Branch string
+	Path   string
+	Active bool
+}
+
+// List returns the repository's sandboxes sorted by name. A sandbox whose
+// clone directory is gone reports Missing; one whose status cannot be
+// determined reports Unknown.
+func (p *Project) List(ws workshop.Workshop) ([]Entry, error) {
+	names, err := p.names()
+	if err != nil {
+		return nil, err
+	}
+	active, err := p.active()
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]Entry, 0, len(names))
+	for _, name := range names {
+		st, err := p.load(name)
+		if err != nil {
+			return nil, err
+		}
+		path := p.TreeDir(name)
+		status := "Missing"
+		if _, err := os.Lstat(path); err == nil {
+			if s, err := ws.ForProject(path).Status(); err == nil {
+				status = s
+			} else {
+				status = "Unknown"
+			}
+		}
+		entries = append(entries, Entry{
+			Name:   name,
+			Status: status,
+			Branch: st.Branch,
+			Path:   path,
+			Active: name == active,
+		})
+	}
+	return entries, nil
+}
+
+// Switch makes name the active sandbox. It starts, stops, or checks out
+// nothing.
+func (p *Project) Switch(name string) error {
+	if _, err := p.load(name); err != nil {
+		return err
+	}
+	return p.setActive(name)
+}
+
+// Delete removes a sandbox's workshop and its clone. Without force it refuses.
+// With force it restores the trusted definition, resets file ownership,
+// removes the workshop, then deletes the clone and the sandbox's state.
+func (p *Project) Delete(name string, force bool, ws workshop.Workshop, log Logger) error {
+	st, err := p.load(name)
+	if err != nil {
+		return err
+	}
+	tree := p.TreeDir(name)
+	stateDir := p.stateDir(name)
+
+	if !force {
+		return fmt.Errorf(
+			"Deleting sandbox %q permanently removes its workshop and its clone at %s,\n"+
+				"including any commits and files that have not been copied out of it.\n"+
+				"Re-run with --force to delete it.",
+			name, tree)
+	}
+
+	if _, err := os.Lstat(tree); err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.RemoveAll(stateDir); err != nil {
+			return err
+		}
+		if active, err := p.active(); err == nil && active == name {
+			if err := p.setActive(""); err != nil {
+				return err
+			}
+		}
+		log(fmt.Sprintf("Deleted sandbox %q. Its directory %s was already gone; check 'workshop list --global' for an orphaned workshop.", name, tree))
+		return nil
+	}
+
+	if err := restoreDefinition(tree, st.Definition, p.trustedDefinition(name)); err != nil {
+		return err
+	}
+
+	pw := ws.ForProject(tree)
+	status, err := pw.Status()
+	if err != nil {
+		return fmt.Errorf("cannot determine the workshop status of sandbox %q: %w", name, err)
+	}
+	if status == "Stopped" {
+		if err := pw.Start(); err != nil {
+			return err
+		}
+		status = "Ready"
+	}
+	if status == "Ready" || status == "Waiting" {
+		if err := pw.ResetOwnership(); err != nil {
+			log(fmt.Sprintf("Warning: could not reset file ownership in sandbox %q: %v", name, err))
+		}
+	}
+	if status != "Off" {
+		if err := pw.Remove(); err != nil {
+			return fmt.Errorf("could not remove the workshop of sandbox %q: %w", name, err)
+		}
+	}
+	if err := os.RemoveAll(tree); err != nil {
+		return fmt.Errorf("the workshop of sandbox %q was removed, but deleting %s failed: %w\n"+
+			"Files created inside the workshop can block deletion; remove the directory manually (for example: sudo rm -rf %s), then run 'my-workshop sandbox delete %s --force' again.",
+			name, tree, err, tree, name)
+	}
+	if err := os.RemoveAll(stateDir); err != nil {
+		return err
+	}
+	if active, err := p.active(); err == nil && active == name {
+		if err := p.setActive(""); err != nil {
+			return err
+		}
+	}
+	log(fmt.Sprintf("Deleted sandbox %q.", name))
+	return nil
+}
+
+// restoreDefinition restores the trusted definition into the tree and removes
+// any other workshop definition in it, so that a sandbox cannot block its own
+// removal by deleting, replacing, symlinking, or adding definition files.
+// It never follows symlinks, so it never writes outside the tree.
+func restoreDefinition(tree, rel, trusted string) error {
+	// Remove the root definition first; os.Remove does not follow symlinks.
+	if err := os.Remove(filepath.Join(tree, "workshop.yaml")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+
+	switch fi, err := os.Lstat(filepath.Join(tree, ".workshop")); {
+	case err == nil && fi.IsDir():
+		// Remove each definition candidate; os.Remove on a symlink entry
+		// removes the link, never its target.
+		for _, pattern := range []string{"*.yaml", "*.yml"} {
+			matches, err := filepath.Glob(filepath.Join(tree, ".workshop", pattern))
+			if err != nil {
+				return err
+			}
+			for _, match := range matches {
+				if err := os.Remove(match); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			}
+		}
+	case err == nil:
+		// A symlink or regular file in place of the directory: remove the
+		// entry itself.
+		if err := os.Remove(filepath.Join(tree, ".workshop")); err != nil {
+			return err
+		}
+	case os.IsNotExist(err):
+		// Nothing to clean.
+	default:
+		return err
+	}
+
+	if dir := filepath.Dir(rel); dir != "." {
+		if err := os.Mkdir(filepath.Join(tree, dir), 0o755); err != nil && !os.IsExist(err) {
+			return err
+		}
+	}
+
+	data, err := os.ReadFile(trusted)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(tree, filepath.FromSlash(rel)), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}

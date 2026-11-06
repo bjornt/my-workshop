@@ -1,7 +1,8 @@
 # my-workshop
 
 Add your own tools to a [Workshop](https://ubuntu.com/workshop) development
-environment, keep the configuration local, and launch it in one command.
+environment, keep the configuration local, and launch it in one command — in
+an isolated sandbox, or in place.
 
 `my-workshop` complements a project's Workshop setup with the SDKs, configuration
 copies, and connections you choose. It can also create a Workshop YAML for a
@@ -10,7 +11,15 @@ AI coding harness inside Workshop.
 
 ## What it does
 
-A normal run:
+**Sandboxes (the primary flow).** `my-workshop sandbox create` clones the
+current repository into an isolated sandbox, gives the clone its own
+Workshop environment, and launches and provisions that workshop. Coding
+agents work in the clone without seeing your checkout's `.git` directory,
+and your checkout — including its Workshop YAML and additions file — is
+never modified. See [sandboxes](docs/sandboxes.md).
+
+**Bare in-place run (deprecated).** Running `my-workshop` without a command
+still works in place and warns about its deprecation:
 
 1. Finds the Workshop YAML: an explicit path, `./workshop.yaml`, or a single
    YAML file under `.workshop/`. If none exists, it creates `workshop.yaml`.
@@ -23,9 +32,9 @@ A normal run:
 5. Runs `workshop launch`, copies configured directories into SDK mounts,
    connects configured plugs and slots, and prints connection instructions.
 
-Without an additions file, it still creates or keeps the Workshop YAML,
-attempts to hide it, and launches Workshop; it just adds no SDKs and performs
-no copies or connections.
+Without an additions file, either flow still creates or keeps the Workshop
+YAML (in place, or in the sandbox's clone), attempts to hide it, and launches
+Workshop; it just adds no SDKs and performs no copies or connections.
 
 ## Requirements
 
@@ -61,9 +70,12 @@ Place the resulting binary on `PATH` to use it from other projects.
 From the project directory where you would normally run `workshop launch`:
 
 ```sh
-my-workshop
-workshop shell
+my-workshop sandbox create
+workshop shell --project ~/.local/share/my-workshop/projects/<repo>-<hash>/trees/<repo>-sandbox-1
 ```
+
+The `sandbox create` output prints the exact `workshop shell --project …`
+command to use.
 
 To add personal tools, create `workshop.my.yaml` beside the resolved Workshop
 YAML, or use `~/.config/my-workshop/my.yaml` for your cross-project configuration.
@@ -72,17 +84,25 @@ Start with the [configuration reference](docs/configuration.md) and adapt the
 source directories, and host-service access before using its copy/connect steps.
 
 ```sh
-my-workshop --base ubuntu@24.04  # base for a newly created YAML only
-my-workshop --help
+my-workshop sandbox create --base ubuntu@24.04  # base for a generated definition only
+my-workshop sandbox --help
+my-workshop --help                              # deprecated bare command
 ```
 
-See [usage and recovery](docs/usage.md) for path selection, CLI options, launch
-behavior, and troubleshooting. An explicit YAML path selects the file this
-wrapper edits; it is not forwarded to Workshop and does not change the working
-directory.
+See [usage and recovery](docs/usage.md) for the bare command's path selection,
+CLI options, launch behavior, and troubleshooting, and
+[sandboxes](docs/sandboxes.md) for the sandbox lifecycle and recovery. An
+explicit YAML path selects the file this wrapper edits; it is not forwarded to
+Workshop and does not change the working directory.
 
 ## Important limits
 
+- **The bare command is deprecated.** It still works in place, but new setups
+  should use `my-workshop sandbox create`.
+- **Sandboxes do not copy uncommitted work.** A sandbox clones committed
+  content at `--from`; uncommitted and untracked files in your checkout stay
+  behind. Sandboxes are also not backups: `sandbox delete --force` is
+  permanent.
 - Git hiding is best effort, not a guarantee against commits. It does not
   unstage changes or provide a backup.
 - **`my-workshop --revert` can discard local edits.** For a tracked Workshop YAML

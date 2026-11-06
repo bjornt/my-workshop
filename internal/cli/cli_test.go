@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bjornt/my-workshop/internal/sandbox"
 	"github.com/bjornt/my-workshop/internal/testsupport/fakeworkshop"
 	"github.com/bjornt/my-workshop/internal/testsupport/gitenv"
 	"github.com/bjornt/my-workshop/internal/yamlconfig"
@@ -336,5 +337,185 @@ func TestRunReturnsParseArgsError(t *testing.T) {
 	err := Run([]string{"--not-a-flag"}, fakeworkshop.New(), log)
 	if err == nil {
 		t.Fatal("expected error from invalid flag")
+	}
+}
+
+// newSandboxRepo builds a host repository, chdirs into it, and isolates the
+// data and home directories for sandbox commands.
+func newSandboxRepo(t *testing.T, defPath string) string {
+	t.Helper()
+	repo := gitenv.NewRepo(t)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	if defPath != "" {
+		gitenv.CommitFile(t, repo, defPath, "name: dev\nbase: ubuntu@24.04\nsdks:\n")
+	}
+	return repo
+}
+
+func TestBareRunWarnsAboutDeprecation(t *testing.T) {
+	t.Run("normal run", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, logs := logger()
+		if err := Run([]string{"workshop.yaml"}, fakeworkshop.New(fakeworkshop.WithHostname("dev-box")), log); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if !slices.ContainsFunc(logs(), func(l string) bool {
+			return strings.Contains(l, "deprecated; use 'my-workshop sandbox create'")
+		}) {
+			t.Fatalf("logs should contain the deprecation warning, got %v", logs())
+		}
+	})
+
+	t.Run("revert run", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, logs := logger()
+		if err := Run([]string{"workshop.yaml", "--revert"}, fakeworkshop.New(), log); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if !slices.ContainsFunc(logs(), func(l string) bool {
+			return strings.Contains(l, "deprecated; use 'my-workshop sandbox create'")
+		}) {
+			t.Fatalf("logs should contain the deprecation warning, got %v", logs())
+		}
+	})
+
+	t.Run("help prints no warning", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, logs := logger()
+		if err := Run([]string{"--help"}, fakeworkshop.New(), log); err != nil {
+			t.Fatalf("Run --help: %v", err)
+		}
+		for _, l := range logs() {
+			if strings.Contains(l, "deprecated") {
+				t.Fatalf("--help should not warn, got %v", logs())
+			}
+		}
+	})
+}
+
+func TestSandboxDispatch(t *testing.T) {
+	t.Run("list in a fresh repo", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, logs := logger()
+		if err := Run([]string{"sandbox", "list"}, fakeworkshop.New(), log); err != nil {
+			t.Fatalf("Run sandbox list: %v", err)
+		}
+		out := strings.Join(logs(), "\n")
+		if !strings.Contains(out, "No sandboxes for ") {
+			t.Fatalf("logs should contain the empty-list message, got:\n%s", out)
+		}
+	})
+
+	t.Run("no args shows usage", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"sandbox"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), "usage: my-workshop sandbox") {
+			t.Fatalf("error should contain the sandbox usage, got: %v", err)
+		}
+	})
+
+	t.Run("unknown command", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"sandbox", "bogus"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), `unknown sandbox command "bogus"`) {
+			t.Fatalf("error should report the unknown command, got: %v", err)
+		}
+	})
+}
+
+func TestSandboxEndToEnd(t *testing.T) {
+	newSandboxRepo(t, "workshop.yaml")
+	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
+
+	log, _ := logger()
+	if err := Run([]string{"sandbox", "create", "fix", "--from", "HEAD"}, fake, log); err != nil {
+		t.Fatalf("sandbox create: %v", err)
+	}
+
+	log, logs := logger()
+	if err := Run([]string{"sandbox", "list"}, fake, log); err != nil {
+		t.Fatalf("sandbox list: %v", err)
+	}
+	var activeLine string
+	for _, l := range logs() {
+		if strings.HasPrefix(l, "* fix") {
+			activeLine = l
+		}
+	}
+	if activeLine == "" || !strings.Contains(activeLine, "Ready") {
+		t.Fatalf("list should mark fix as active and Ready, got %v", logs())
+	}
+
+	log, _ = logger()
+	err := Run([]string{"sandbox", "delete", "fix"}, fake, log)
+	if err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("delete without force should refuse, got: %v", err)
+	}
+
+	log, logs = logger()
+	if err := Run([]string{"sandbox", "delete", "fix", "--force"}, fake, log); err != nil {
+		t.Fatalf("delete --force: %v", err)
+	}
+	if !slices.ContainsFunc(logs(), func(l string) bool { return l == `Deleted sandbox "fix".` }) {
+		t.Fatalf("logs should contain the deletion confirmation, got %v", logs())
+	}
+
+	log, logs = logger()
+	if err := Run([]string{"sandbox", "list"}, fake, log); err != nil {
+		t.Fatalf("sandbox list after delete: %v", err)
+	}
+	if !slices.ContainsFunc(logs(), func(l string) bool { return strings.Contains(l, "No sandboxes") }) {
+		t.Fatalf("list after delete should be empty, got %v", logs())
+	}
+}
+
+func TestSandboxArgumentChecks(t *testing.T) {
+	t.Run("switch without a name", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"sandbox", "switch"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), "usage: my-workshop sandbox switch NAME") {
+			t.Fatalf("expected a usage error, got: %v", err)
+		}
+	})
+
+	t.Run("create with flag before positional", func(t *testing.T) {
+		newSandboxRepo(t, "")
+		gitenv.CommitFile(t, ".", "README.md", "hi\n") // HEAD must resolve
+		log, _ := logger()
+		if err := Run([]string{"sandbox", "create", "--base", "img", "name"}, fakeworkshop.New(), log); err != nil {
+			t.Fatalf("sandbox create: %v", err)
+		}
+		assertGeneratedBase(t, "name", "img")
+	})
+
+	t.Run("create with flag after positional", func(t *testing.T) {
+		newSandboxRepo(t, "")
+		gitenv.CommitFile(t, ".", "README.md", "hi\n")
+		log, _ := logger()
+		if err := Run([]string{"sandbox", "create", "name", "--base", "img"}, fakeworkshop.New(), log); err != nil {
+			t.Fatalf("sandbox create: %v", err)
+		}
+		assertGeneratedBase(t, "name", "img")
+	})
+}
+
+// assertGeneratedBase checks the generated definition of sandbox name declares
+// the expected base image.
+func assertGeneratedBase(t *testing.T, name, base string) {
+	t.Helper()
+	p, err := sandbox.OpenProject(".")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(p.TreeDir(name), "workshop.yaml"))
+	if err != nil {
+		t.Fatalf("read generated definition: %v", err)
+	}
+	if !strings.Contains(string(data), "base: "+base+"\n") {
+		t.Fatalf("generated definition should use base %q, got:\n%s", base, data)
 	}
 }

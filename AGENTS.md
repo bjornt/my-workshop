@@ -36,23 +36,29 @@ or git side effects back into the pure logic.
 |`internal/yamlconfig`|Pure line-editing of the workshop YAML. No I/O beyond reading/writing the target file; no subprocess.|
 |`internal/additions`|Load/parse the external additions config (`workshop.my.yaml` next to the workshop YAML, or `~/.config/my-workshop/my.yaml`). Pure parsing; file I/O only in `LoadAdditions`. Returns the empty/noop `Config` when no file is found.|
 |`internal/worktree`|Hide/reveal the YAML from git. Shells out to the real `git` binary; degrades to a no-op when git is absent or the path is outside a repo.|
-|`internal/workshop`|The `Workshop` interface with a `RealWorkshop` os/exec implementation; `Provision(ws, spec)`/`Hostname(ws)` orchestrate against any `Workshop`-shaped value. `ParseHostname`, `ParseWorkshopName`, and `ParseMountTarget` are pure.|
-|`internal/cli`|Flag parsing (`ParseArgs`) + `Run(argv, ws, log)`.|
+|`internal/workshop`|The `Workshop` interface with a `RealWorkshop` os/exec implementation; `Provision(ws, spec)`/`Hostname(ws)` orchestrate against any `Workshop`-shaped value. `ParseHostname`, `ParseWorkshopName`, `ParseMountTarget`, and `ParseListStatus` are pure.|
+|`internal/sandbox`|Sandbox registry (XDG data layout, per-sandbox state, active pointer, trusted definition copies), host-side Git for resolving and cloning, and create/list/switch/delete orchestration. Host Git runs against a clone only before its first launch.|
+|`internal/cli`|Flag parsing (`ParseArgs`), sandbox subcommand parsing/dispatch, + `Run(argv, ws, log)`.|
 
 ### Seams — preserve them
 
 These injection points exist so the code is testable without mocks. Keep them
 when you extend the code:
 
-- Side-effecting functions (`EnsureYAML`, `HideInWorktree`, `Revert`, and the
-  `RealWorkshop`) take a `Logger` (`func(string)`) parameter instead of writing
-  to stdout directly — tests pass a closure that appends to a slice to capture
-  output. A plain `func(string)` literal is assignable to every package's
-  `Logger` type, so the CLI threads one printer through all of them.
+- Side-effecting functions (`EnsureYAML`, `HideInWorktree`, `Revert`, the
+  `RealWorkshop`, and `sandbox.Create`/`Delete`) take a `Logger`
+  (`func(string)`) parameter instead of writing to stdout directly — tests
+  pass a closure that appends to a slice to capture output. A plain
+  `func(string)` literal is assignable to every package's `Logger` type, so
+  the CLI threads one printer through all of them.
 - `cli.Run(argv []string, ws workshop.Workshop, log yamlconfig.Logger)` accepts
   an injected `Workshop` backend (pass `nil` to build the real one) and a
   logger. `Provision(ws, spec)` / `Hostname(ws)` take the workshop value as an
-  argument rather than constructing the real one.
+  argument rather than constructing the real one. `Workshop.ForProject(dir)`
+  returns a backend whose every `workshop` invocation carries
+  `--project DIR`; the bare flow keeps the unscoped backend. The interface
+  also carries project-scoped `Status`, `Start`, `Remove`, and
+  `ResetOwnership`.
 
 If you add a new external dependency (another CLI, network call, etc.), add a
 similar seam and a fake — do not reach for `os/exec` inline in logic that tests
@@ -70,13 +76,20 @@ Instead:
 
 - **Fakes for external tools.** Anything that talks to the `workshop` CLI is
   driven by `fakeworkshop.New(...)` in `internal/testsupport/fakeworkshop`,
-  injected via `cli.Run(..., ws, ...)` / `workshop.Provision(fake, ...)`. When
-  you add a new external integration, follow this pattern: build a fake that
-  simulates the observable behaviour, don't mock the call.
+  injected via `cli.Run(..., ws, ...)` / `workshop.Provision(fake, ...)`.
+  Project-scoped calls go through `fake.Project(dir)` (also reached via
+  `ForProject`): the child simulates status transitions (`State`), the
+  definition-count checks and the `.workshop.lock` write on launch, and
+  launch failures via `WithLaunchError(err)`. When you add a new external
+  integration, follow this pattern: build a fake that simulates the
+  observable behaviour, don't mock the call.
 - **Real git for worktree behaviour.** Use the helpers in
   `internal/testsupport/gitenv` (`gitenv.NewRepo(t)` builds a real temporary
   repo and chdirs into it) so tests verify actual `git status` /
   `skip-worktree` / `.git/info/exclude` effects.
+- **Sandbox tests must isolate the user data directory.** Set
+  `t.Setenv("XDG_DATA_HOME", t.TempDir())` (and `HOME` where additions
+  lookup matters) so tests never touch the real `~/.local/share`.
 - Reuse the `gitenv`/`fakeworkshop` helpers — don't re-declare them per package.
   For tests that need to run in a scratch cwd, use `gitenv.NewTmp(t)`.
 

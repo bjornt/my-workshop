@@ -2,6 +2,12 @@
 
 [Documentation index](README.md) · [Additions configuration](configuration.md)
 
+> **Deprecated flow.** Running `my-workshop` without a command is deprecated;
+> use [`my-workshop sandbox create`](sandboxes.md) to work in an isolated
+> sandbox instead. The bare flow described on this page still works exactly as
+> documented, except that every run prints a deprecation warning (`--help`
+> does not).
+
 `my-workshop` prepares a workshop YAML, attempts to hide that YAML and the
 selected additions file from Git, then invokes the external `workshop` CLI.
 It modifies files in place; it does not create an isolated copy of the project
@@ -60,6 +66,10 @@ Reported command-line, YAML read/write, launch, copy, and connect errors are
 printed to standard error and exit with status 1. Success and help exit with
 status 0. Git failures and hostname lookup failures are not reliably reflected
 in that exit status; see below.
+
+The first argument `sandbox` now selects the [sandbox command family](sandboxes.md)
+instead of a YAML path. A workshop YAML literally named `sandbox` must be
+written as `./sandbox`.
 
 ## Selecting the YAML
 
@@ -120,7 +130,7 @@ A run proceeds in this order:
 6. Perform every configured copy, sequentially in configuration order.
 7. Perform every configured connection, sequentially in configuration order.
 8. Choose the hostname from the saved info output, or fall back to
-   `workshop exec hostname -I`, then print a connection hint.
+   `workshop exec -- hostname -I`, then print a connection hint.
 
 All copies happen before any connections. See [configuration](configuration.md)
 for additions lookup, schema, and YAML merge behavior.
@@ -197,7 +207,7 @@ connections or copies.
 ### Hostname and output limitations
 
 The first nonempty, unindented `hostname:` value in the saved info output is
-preferred. If none is available, the wrapper runs `workshop exec hostname -I`
+preferred. If none is available, the wrapper runs `workshop exec -- hostname -I`
 and uses the first whitespace-separated field. It does not refresh info after
 provisioning or test DNS, SSH access, or network reachability.
 
