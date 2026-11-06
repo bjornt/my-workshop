@@ -33,6 +33,7 @@ my-workshop sandbox switch NAME
 my-workshop sandbox delete NAME [--force]
 my-workshop git fetch [NAME]
 my-workshop git push [NAME [BRANCH...]]
+my-workshop status [NAME]              # the same as 'my-workshop sandbox status [NAME]'
 my-workshop sandbox --help
 ```
 
@@ -173,7 +174,14 @@ Fetched sandbox fix-login (base 1a2b3c4) into refs/remotes/sandbox/fix-login/:
   and committer identities, error output — is printed with control characters
   replaced, so a sandbox cannot inject terminal escape sequences.
 
-Failures — in every case no host ref and no recorded state changes:
+Failures — in every case no host ref, base, or fetched tip changes. A
+failure detected before the transfer starts — the directory is gone, the
+workshop is not `Ready`, the `sandbox` remote, a missing base — is not
+recorded, because it says nothing about the sandbox's contents. Every failure
+after that point — a failed bundle creation, an unreadable bundle, objects
+that fail verification, a branch rejected by the base rule, a ref update
+conflict — is recorded as the sandbox's last fetch outcome, which
+`my-workshop status` shows; the next successful fetch replaces it:
 
 - The sandbox's directory is gone:
   `sandbox "NAME" has no directory at PATH; delete it with 'my-workshop sandbox delete NAME'`.
@@ -278,6 +286,107 @@ Failures — in every case the recorded base and pushed tips stay as they were:
 Before the transfer, the sandbox's trusted Workshop definition is restored,
 as `git fetch` does.
 
+## Checking a sandbox's status
+
+`my-workshop status [NAME]` reports how one sandbox is doing: whether its
+workshop is running, what the agent is working on, whether work has not been
+fetched yet, whether the last fetch passed verification, and whether the
+agent changed the sandbox's Workshop definition. `NAME` defaults to the
+active sandbox; `my-workshop sandbox status [NAME]` is the same command. The
+first argument `status` selects this command, so a workshop YAML literally
+named `status` must be written as `./status` for the deprecated bare command.
+
+```console
+$ my-workshop status
++ workshop list --project /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login --no-headers
+Sandbox fix-login (active)
+  Directory:    /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login
+  Workshop:     Ready, hostname dev.app-fix-login.wp
+  Definition:   matches the trusted copy
+  Base:         1a2b3c4 (base branch main)
+  Last fetch:   2026-11-06 14:03 UTC, passed verification
+  HEAD:         sandbox/fix-login at e4f5a6b
+  Working tree: 2 changed or untracked paths
+     M src/login.go
+    ?? notes.md
+  Branches:
+    sandbox/fix-login  e4f5a6b  3 commits not fetched
+    spike              0a1b2c3  nothing to fetch
+    old-idea           9d8e7f6  does not contain the base 1a2b3c4; the next fetch will reject it
+```
+
+Line by line:
+
+| Line | Values |
+| --- | --- |
+| `Directory:` | The clone directory. When it is gone: `PATH (missing; remove the sandbox with 'my-workshop sandbox delete NAME')`. |
+| `Workshop:` | `Ready, hostname HOST`; `Ready` when Workshop reports no hostname; any other Workshop status verbatim (`Stopped`, `Off`, …); `Missing` when the directory is gone; `Unknown (ERROR)` when Workshop cannot report a status. |
+| `Definition:` | `matches the trusted copy`, or `changed in the sandbox (REASON); restored from the trusted copy`. Omitted when the directory is gone. |
+| `Base:` | The trusted base commit with `(base branch BRANCH)` or `(no base branch)`. |
+| `Last fetch:` | `never`; `DATE UTC, passed verification`; or `DATE UTC, failed:` followed by the recorded error, indented. |
+| `HEAD:` | `BRANCH at SHORT`, `detached at SHORT`, or `BRANCH (no commits yet)`. |
+| `Working tree:` | `clean`, or `N changed or untracked path(s)` followed by up to 20 `git status --porcelain` lines and `… and M more` when there are more. |
+| `Branches:` | `none`, or one row per local sandbox branch: name, short tip, and state. |
+
+Branch states:
+
+- `nothing to fetch`: every commit on the branch is already in the base, a
+  previously fetched tip, or a previously pushed tip.
+- `1 commit not fetched` / `N commits not fetched`: commits that the next
+  `git fetch` would bring in.
+- `does not contain the base SHORT; the next fetch will reject it`: the
+  branch's history was rewritten or the base was dropped. When the base was
+  last moved by a push of the base branch, the line ends with
+  `(rebase or merge it onto host/BRANCH)`.
+
+The `HEAD`, working-tree, and branch details come from Git running inside
+the workshop, and they are advisory: a sandbox could report anything.
+`git fetch` remains the authoritative check — it verifies the transferred
+objects and the base rule before any ref moves.
+
+When the workshop is not `Ready`, the report keeps every line that needs no
+running workshop (directory, workshop state, definition, base, last fetch)
+and replaces the Git lines with one line:
+
+```text
+  Git:          not available while the workshop is Stopped; start it with 'workshop start --project PATH'
+```
+
+For any other state the hint is omitted
+(`not available while the workshop is Off`). When Workshop cannot report a
+status, the line is `not available because Workshop could not report a status`.
+Status never starts, stops, or launches a workshop, and never falls back to
+running Git on the host.
+
+When the workshop is `Ready` but the Git details cannot be gathered or are
+not understood (Git missing inside the workshop, unexpected output), the Git
+lines are replaced with `  Git:          unavailable: ERROR`.
+
+A missing clone directory is reported without a Definition line:
+
+```text
+Sandbox fix-login (active)
+  Directory:    /home/me/…/app-fix-login (missing; remove the sandbox with 'my-workshop sandbox delete fix-login')
+  Workshop:     Missing
+  Base:         1a2b3c4 (base branch main)
+  Last fetch:   never
+```
+
+Status exits 0 whenever it prints a report, including reports of a stopped,
+missing, or tampered sandbox. It fails with a message and a nonzero exit for:
+
+- usage errors (more than one `NAME`): `usage: my-workshop status [NAME]`
+  (`usage: my-workshop sandbox status [NAME]` for the alias);
+- no `NAME` and no active sandbox, and an unknown `NAME`: the existing
+  messages shared by `git fetch`;
+- running outside a Git repository or inside a sandbox clone: the existing
+  messages shared by all sandbox commands;
+- a changed definition that cannot be restored:
+  `the definition of sandbox "NAME" was changed in the sandbox (REASON) and could not be restored: ERROR`.
+
+Like `git fetch`, status restores a definition that differs from the trusted
+copy before any Workshop command runs, and reports that it did.
+
 ## What is cloned
 
 `create` clones the committed content at `--from`:
@@ -323,7 +432,7 @@ absolute path. Each host repository gets its own project directory:
 <data>/my-workshop/
   projects/<repo>-<hash12>/      one per host repository
     project.json                 which sandbox is active
-    sandboxes/<name>/state.json  name, branch, base commit and base branch, definition, created, fetched and pushed tips
+    sandboxes/<name>/state.json  name, branch, base commit and base branch, definition, created, fetched and pushed tips, last fetch result
     sandboxes/<name>/definition.yaml   trusted copy of the generated definition
     tmp/                         scratch space for transfers, removed after each
     trees/<repo>-<name>/         the clone == Workshop project directory
@@ -336,7 +445,9 @@ alter them. The clones are the only directories mounted into workshops.
 outside the clone so the agent cannot alter it; branches that no longer exist
 in the sandbox keep their earlier record. It also records the base branch
 (`base_branch`) that `sandbox create --from` named, which the default push
-targets.
+targets. `last_fetch` records when the last fetch got as far as transferring
+the sandbox's branches and whether it passed verification or failed, with its
+error; `my-workshop status` reports it.
 
 ## Safety rules
 
@@ -355,7 +466,10 @@ under the agent's control.
   host.
 - **Do not run `workshop launch` or `workshop refresh` in a clone after
   editing its definition** unless you have reviewed the file: you would be
-  launching agent-authored configuration on the host.
+  launching agent-authored configuration on the host. `my-workshop status`
+  reports a definition changed in the sandbox and restores the trusted copy;
+  `git fetch`, `git push`, and `sandbox delete` restore it silently. Run
+  `status` first to see whether the definition was changed.
 - **Sandboxes are not backups.** `delete --force` removes the workshop and
   the clone permanently, including commits that were never copied out.
 
@@ -402,6 +516,10 @@ sandbox is deleted.
 
 ## Recovery
 
+- **`status` reports `Definition: changed in the sandbox …`**: the trusted
+  copy is back in place. Treat the agent as having tried to change its
+  environment: review what it did inside the workshop, and do not run
+  `workshop launch`/`refresh` on a definition you have not reviewed.
 - **Setup failed after the clone was made** (launch, copy, or connect
   error): the sandbox stays registered and active. Inspect it with
   `workshop info --project PATH`, fix the cause, and remove it with

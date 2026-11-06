@@ -445,7 +445,7 @@ func TestFetchRestoresSabotagedDefinition(t *testing.T) {
 	}
 }
 
-func TestTransfersAndDeleteNeverRunHostGit(t *testing.T) {
+func TestSandboxCommandsNeverRunHostGit(t *testing.T) {
 	p, fake, tree := fetchProject(t)
 	agentCommit(t, tree, "a.txt", "a\n", "a")
 	gitenv.CommitFile(t, ".", "host.txt", "host\n")
@@ -473,6 +473,16 @@ func TestTransfersAndDeleteNeverRunHostGit(t *testing.T) {
 	if _, err := os.Lstat(sentinel); !os.IsNotExist(err) {
 		t.Fatalf("sentinel appeared during fetch: %v", err)
 	}
+	r, err := p.Status("one", fake)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if r.Git == nil {
+		t.Fatal("Status should report Git details for a Ready workshop")
+	}
+	if _, err := os.Lstat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("sentinel appeared during status: %v", err)
+	}
 	if err := p.Delete("one", false, fake, log); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
@@ -490,4 +500,111 @@ func TestTransfersAndDeleteNeverRunHostGit(t *testing.T) {
 	if _, err := os.Lstat(sentinel); os.IsNotExist(err) {
 		t.Fatal("sentinel did not fire for host git status; the control is broken")
 	}
+}
+
+func TestFetchRecordsOutcome(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		p, fake, tree := fetchProject(t)
+		agentCommit(t, tree, "a.txt", "a\n", "a")
+
+		if err := p.Fetch("one", fake, noopLogger); err != nil {
+			t.Fatalf("Fetch: %v", err)
+		}
+		st, err := p.load("one")
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if st.LastFetch == nil {
+			t.Fatal("LastFetch should be recorded")
+		}
+		if st.LastFetch.Error != "" {
+			t.Fatalf("LastFetch.Error = %q, want empty", st.LastFetch.Error)
+		}
+		if st.LastFetch.At.IsZero() {
+			t.Fatal("LastFetch.At should be set")
+		}
+	})
+
+	t.Run("base rejection is recorded and replaced", func(t *testing.T) {
+		p, fake, tree := fetchProject(t)
+		st, err := p.load("one")
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		agent(t, tree, "reset", "--hard", "HEAD~1")
+		agentCommit(t, tree, "x.txt", "x\n", "x")
+
+		log, _ := capture()
+		err = p.Fetch("one", fake, log)
+		if err == nil || !strings.Contains(err.Error(), "do not contain its base commit") {
+			t.Fatalf("expected the base rejection, got: %v", err)
+		}
+		st, err = p.load("one")
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if st.LastFetch == nil || !strings.Contains(st.LastFetch.Error, "do not contain its base commit") {
+			t.Fatalf("LastFetch should record the rejection, got %+v", st.LastFetch)
+		}
+		if len(st.Fetched) != 0 {
+			t.Fatalf("Fetched should be empty, got %v", st.Fetched)
+		}
+
+		agent(t, tree, "reset", "--hard", st.Base)
+		if err := p.Fetch("one", fake, noopLogger); err != nil {
+			t.Fatalf("later Fetch: %v", err)
+		}
+		st, err = p.load("one")
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if st.LastFetch == nil || st.LastFetch.Error != "" {
+			t.Fatalf("LastFetch should record the success, got %+v", st.LastFetch)
+		}
+	})
+
+	t.Run("verification failure is recorded", func(t *testing.T) {
+		p, fake, tree := fetchProject(t)
+		st, err := p.load("one")
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		base := st.Base
+		baseTree := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", base+"^{tree}"))
+		content := fmt.Sprintf("tree %s\nparent %s\nauthor Bad <noemail 1700000000 +0000\ncommitter Bad <b@x> 1700000000 +0000\n\nbad\n", baseTree, base)
+		bad := strings.TrimSpace(gitStdin(t, tree, content, "hash-object", "-t", "commit", "-w", "--literally", "--stdin"))
+		gitenv.RunGit(t, tree, "update-ref", "refs/heads/sandbox/one", bad)
+
+		log, _ := capture()
+		err = p.Fetch("one", fake, log)
+		if err == nil || !strings.Contains(err.Error(), "failed verification") {
+			t.Fatalf("expected the verification failure, got: %v", err)
+		}
+		st, err = p.load("one")
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if st.LastFetch == nil || !strings.Contains(st.LastFetch.Error, "failed verification") {
+			t.Fatalf("LastFetch should record the verification failure, got %+v", st.LastFetch)
+		}
+	})
+
+	t.Run("precondition failure is not recorded", func(t *testing.T) {
+		p, fake, tree := fetchProject(t)
+		agentCommit(t, tree, "a.txt", "a\n", "a")
+		fake.Project(tree).State = "Stopped"
+
+		log, _ := capture()
+		err := p.Fetch("one", fake, log)
+		if err == nil || !strings.Contains(err.Error(), "is Stopped") {
+			t.Fatalf("expected the not-ready error, got: %v", err)
+		}
+		st, err := p.load("one")
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if st.LastFetch != nil {
+			t.Fatalf("LastFetch should stay nil, got %+v", st.LastFetch)
+		}
+	})
 }

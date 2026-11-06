@@ -37,6 +37,7 @@ func ParseArgs(argv []string) (Args, error) {
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "usage: %s [--base IMAGE] [--revert] [PATH]\n", fs.Name())
 		fmt.Fprintf(fs.Output(), "       %s sandbox <command> ...\n", fs.Name())
+		fmt.Fprintf(fs.Output(), "       %s status [NAME]\n", fs.Name())
 		fmt.Fprintf(fs.Output(), "       %s git <command> ...\n\n", fs.Name())
 		fmt.Fprint(fs.Output(), "Bootstrap, ignore, and start a workshop environment.\n\n")
 		fmt.Fprint(fs.Output(), "Wraps the standard 'workshop' launch flow so a project's git-tracked\n")
@@ -46,6 +47,7 @@ func ParseArgs(argv []string) (Args, error) {
 		fmt.Fprint(fs.Output(), "Running without a command is deprecated; use 'my-workshop sandbox create'.\n\n")
 		fmt.Fprint(fs.Output(), "Commands:\n")
 		fmt.Fprint(fs.Output(), "  sandbox    Manage isolated sandboxes (see 'my-workshop sandbox --help')\n")
+		fmt.Fprint(fs.Output(), "  status     Show a sandbox's workshop, Git, fetch, and definition state\n")
 		fmt.Fprint(fs.Output(), "  git        Move commits between this repository and a sandbox (see 'my-workshop git --help')\n\n")
 		fmt.Fprint(fs.Output(), "Positional arguments:\n")
 		fmt.Fprint(fs.Output(), "  PATH    Path to the workshop YAML file ")
@@ -118,6 +120,9 @@ func Run(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
 	}
 	if len(argv) > 0 && argv[0] == "git" {
 		return runGitCommand(argv[1:], backend, log)
+	}
+	if len(argv) > 0 && argv[0] == "status" {
+		return runStatus(argv[1:], backend, log, "my-workshop status")
 	}
 
 	args, err := ParseArgs(argv)

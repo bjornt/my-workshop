@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/bjornt/my-workshop/internal/workshop"
@@ -130,7 +131,8 @@ func parseLog(out string) []commitInfo {
 // objects and each branch's history. Commits leave the sandbox as a Git bundle
 // created inside its workshop and streamed over `workshop exec`; the host
 // never runs Git against the clone (see docs/adr/0001-isolated-sandbox-clones.md
-// and docs/adr/0002-verified-bundle-fetch.md).
+// and docs/adr/0002-verified-bundle-fetch.md). Fetches that reach the
+// transfer stage record their outcome in the state's LastFetch.
 func (p *Project) Fetch(name string, ws workshop.Workshop, log Logger) error {
 	name, err := p.resolveName(name)
 	if err != nil {
@@ -191,6 +193,16 @@ func (p *Project) Fetch(name string, ws workshop.Workshop, log Logger) error {
 	objFmt = strings.TrimSpace(objFmt)
 	common = strings.TrimSpace(common)
 
+	if err := p.fetchBundle(name, st, pw, exclusions, objFmt, common, log); err != nil {
+		return p.recordFailedFetch(name, err)
+	}
+	return nil
+}
+
+// fetchBundle transfers, verifies, and records the sandbox's branches once
+// Fetch's preconditions hold. Its errors are recorded as the last fetch
+// outcome.
+func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclusions []string, objFmt, common string, log Logger) error {
 	// Scratch space lives in the data directory, never inside the clone.
 	if err := os.MkdirAll(filepath.Join(p.Dir, "tmp"), 0o700); err != nil {
 		return err
@@ -370,6 +382,7 @@ func (p *Project) Fetch(name string, ws workshop.Workshop, log Logger) error {
 	for _, h := range heads {
 		st.Fetched[h.Branch] = h.Tip
 	}
+	st.LastFetch = &FetchResult{At: time.Now().UTC()}
 	if err := p.save(st); err != nil {
 		return err
 	}
@@ -378,6 +391,21 @@ func (p *Project) Fetch(name string, ws workshop.Workshop, log Logger) error {
 		log(line)
 	}
 	return nil
+}
+
+// recordFailedFetch records fetchErr as the sandbox's last fetch outcome
+// and returns it. Only the outcome changes: refs, the base, and fetched
+// tips stay as they were.
+func (p *Project) recordFailedFetch(name string, fetchErr error) error {
+	st, err := p.load(name)
+	if err == nil {
+		st.LastFetch = &FetchResult{At: time.Now().UTC(), Error: fetchErr.Error()}
+		err = p.save(st)
+	}
+	if err != nil {
+		return fmt.Errorf("%w\n(the failed fetch could not be recorded for 'my-workshop status': %v)", fetchErr, err)
+	}
+	return fetchErr
 }
 
 // checkFetched refuses deletion when the sandbox may hold work the host does

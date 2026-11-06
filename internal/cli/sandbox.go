@@ -21,6 +21,7 @@ Work in isolated sandboxes: independent clones of this repository, each with its
 Commands:
   create [NAME] [--from REF] [--base IMAGE]  Clone the repository into a new sandbox and launch its workshop
   list                                       List this repository's sandboxes
+  status [NAME]                              Show a sandbox's workshop, Git, fetch, and definition state
   switch NAME                                Make NAME the active sandbox
   delete NAME [--force]                      Remove a sandbox's workshop and clone (refuses while work is unfetched)
 `
@@ -42,6 +43,8 @@ func runSandbox(argv []string, ws workshop.Workshop, log yamlconfig.Logger) erro
 		return runSandboxCreate(args, ws, log)
 	case "list":
 		return runSandboxList(args, ws, log)
+	case "status":
+		return runStatus(args, ws, log, "my-workshop sandbox status")
 	case "switch":
 		return runSandboxSwitch(args, log)
 	case "delete":

@@ -110,6 +110,17 @@ type State struct {
 	// Pushed maps each host branch (without "refs/heads/") to the tip recorded
 	// by the last successful push that included it.
 	Pushed map[string]string `json:"pushed,omitempty"`
+	// LastFetch is the outcome of the last fetch that got as far as
+	// transferring the sandbox's branches; nil before the first one.
+	LastFetch *FetchResult `json:"last_fetch,omitempty"`
+}
+
+// FetchResult is the outcome of the last fetch that reached the transfer
+// stage.
+type FetchResult struct {
+	At time.Time `json:"at"`
+	// Error is the fetch's error message; empty when the fetch succeeded.
+	Error string `json:"error,omitempty"`
 }
 
 // projectFile is the per-project active-sandbox pointer.

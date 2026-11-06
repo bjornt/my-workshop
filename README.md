@@ -78,6 +78,7 @@ From the project directory where you would normally run `workshop launch`:
 ```sh
 my-workshop sandbox create
 workshop shell --project ~/.local/share/my-workshop/projects/<repo>-<hash>/trees/<repo>-sandbox-1
+my-workshop status                              # check the sandbox: workshop, unfetched work, definition
 my-workshop git push                            # send new host commits on the base branch to the sandbox
 my-workshop git fetch                           # bring the sandbox's commits back, verified
 git merge sandbox/sandbox-1/sandbox/sandbox-1   # integrate them with normal Git

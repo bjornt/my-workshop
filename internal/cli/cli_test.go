@@ -663,3 +663,162 @@ func assertGeneratedBase(t *testing.T, name, base string) {
 		t.Fatalf("generated definition should use base %q, got:\n%s", base, data)
 	}
 }
+
+func TestStatusEndToEnd(t *testing.T) {
+	newSandboxRepo(t, "workshop.yaml")
+	gitenv.CommitFile(t, ".", "README.md", "hi\n") // the base needs a parent for the incremental bundle
+	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
+
+	log, _ := logger()
+	if err := Run([]string{"sandbox", "create", "fix", "--from", "HEAD"}, fake, log); err != nil {
+		t.Fatalf("sandbox create: %v", err)
+	}
+
+	p, err := sandbox.OpenProject(".")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	tree := p.TreeDir("fix")
+	if err := os.WriteFile(filepath.Join(tree, "a.txt"), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "add", "--", "a.txt")
+	gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-m", "a")
+	if err := os.WriteFile(filepath.Join(tree, "notes.txt"), []byte("n\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	log, logs := logger()
+	if err := Run([]string{"status"}, fake, log); err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	first := logs()
+
+	short := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "HEAD"))[:7]
+	for _, want := range []string{
+		"Sandbox fix (active)",
+		"  Workshop:     Ready, hostname dev.box.wp",
+		"  Definition:   matches the trusted copy",
+		"  Base:         " + short + " (base branch main)",
+		"  Last fetch:   never",
+		"  Working tree: 1 changed or untracked path",
+		"    ?? notes.txt",
+	} {
+		if !slices.Contains(first, want) {
+			t.Fatalf("status should log %q exactly, got:\n%s", want, strings.Join(first, "\n"))
+		}
+	}
+	if !slices.ContainsFunc(first, func(l string) bool { return strings.HasPrefix(l, "  HEAD:         sandbox/fix at ") }) {
+		t.Fatalf("status should log the HEAD line, got:\n%s", strings.Join(first, "\n"))
+	}
+	if !slices.ContainsFunc(first, func(l string) bool {
+		return strings.HasPrefix(l, "    sandbox/fix") && strings.HasSuffix(l, "1 commit not fetched")
+	}) {
+		t.Fatalf("status should log the sandbox/fix branch row, got:\n%s", strings.Join(first, "\n"))
+	}
+
+	log, logs = logger()
+	if err := Run([]string{"sandbox", "status", "fix"}, fake, log); err != nil {
+		t.Fatalf("sandbox status: %v", err)
+	}
+	if !reflect.DeepEqual(logs(), first) {
+		t.Fatalf("sandbox status should log identical lines:\nfirst:\n%s\nsecond:\n%s",
+			strings.Join(first, "\n"), strings.Join(logs(), "\n"))
+	}
+}
+
+func TestStatusReportsFailedFetchAndStoppedWorkshop(t *testing.T) {
+	newSandboxRepo(t, "workshop.yaml")
+	gitenv.CommitFile(t, ".", "README.md", "hi\n")
+	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
+
+	log, _ := logger()
+	if err := Run([]string{"sandbox", "create", "fix", "--from", "HEAD"}, fake, log); err != nil {
+		t.Fatalf("sandbox create: %v", err)
+	}
+
+	p, err := sandbox.OpenProject(".")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	tree := p.TreeDir("fix")
+	gitenv.RunGit(t, tree, "reset", "--hard", "HEAD~1")
+	if err := os.WriteFile(filepath.Join(tree, "x.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "add", "--", "x.txt")
+	gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-m", "x")
+
+	log, _ = logger()
+	if err := Run([]string{"git", "fetch"}, fake, log); err == nil {
+		t.Fatal("git fetch should fail")
+	}
+
+	log, logs := logger()
+	if err := Run([]string{"status"}, fake, log); err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	all := logs()
+	i := slices.IndexFunc(all, func(l string) bool {
+		return strings.HasPrefix(l, "  Last fetch:   ") && strings.HasSuffix(l, ", failed:")
+	})
+	if i < 0 {
+		t.Fatalf("status should log the failed last fetch, got:\n%s", strings.Join(all, "\n"))
+	}
+	if i+1 >= len(all) || !strings.HasPrefix(all[i+1], "    ") || !strings.Contains(all[i+1], "do not contain its base commit") {
+		t.Fatalf("the line after 'failed:' should record the error, got:\n%s", strings.Join(all, "\n"))
+	}
+	if !slices.ContainsFunc(all, func(l string) bool { return strings.Contains(l, "does not contain the base") }) {
+		t.Fatalf("status should flag the rewritten branch, got:\n%s", strings.Join(all, "\n"))
+	}
+
+	fake.Project(tree).State = "Stopped"
+	log, logs = logger()
+	if err := Run([]string{"status"}, fake, log); err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	want := "  Git:          not available while the workshop is Stopped; start it with 'workshop start --project " + tree + "'"
+	if !slices.Contains(logs(), want) {
+		t.Fatalf("status should log the stopped-workshop Git line, got:\n%s", strings.Join(logs(), "\n"))
+	}
+	if slices.ContainsFunc(logs(), func(l string) bool { return strings.HasPrefix(l, "  HEAD:") }) {
+		t.Fatalf("a stopped workshop should have no HEAD line, got:\n%s", strings.Join(logs(), "\n"))
+	}
+}
+
+func TestStatusArgumentChecks(t *testing.T) {
+	t.Run("two names", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"status", "a", "b"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), "usage: my-workshop status [NAME]") {
+			t.Fatalf("expected the status usage error, got: %v", err)
+		}
+	})
+
+	t.Run("two names on the alias", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"sandbox", "status", "a", "b"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), "usage: my-workshop sandbox status [NAME]") {
+			t.Fatalf("expected the alias usage error, got: %v", err)
+		}
+	})
+
+	t.Run("help succeeds", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		if err := Run([]string{"status", "--help"}, fakeworkshop.New(), log); err != nil {
+			t.Fatalf("status --help: %v", err)
+		}
+	})
+
+	t.Run("no active sandbox", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"status"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), "no active sandbox") {
+			t.Fatalf("expected the no-active-sandbox error, got: %v", err)
+		}
+	})
+}
