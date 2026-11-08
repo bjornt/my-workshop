@@ -212,8 +212,8 @@ conflict — is recorded as the sandbox's last fetch outcome, which
   resolves it.
 
 Before the fetch, the sandbox's trusted Workshop definition is restored, as
-`sandbox delete --force` already does, so a sandbox cannot break the fetch by
-deleting, replacing, symlinking, or adding definition files.
+`sandbox delete` does, so a sandbox cannot break the fetch by deleting,
+replacing, symlinking, or adding definition files.
 
 Under the hood, the commits leave the sandbox as a Git bundle created by Git
 inside its workshop and streamed out through `workshop exec`. The host
@@ -517,10 +517,10 @@ missing, or tampered sandbox. It fails with a message and a nonzero exit for:
 
 - usage errors (more than one `NAME`): `usage: my-workshop status [NAME]`
   (`usage: my-workshop sandbox status [NAME]` for the alias);
-- no `NAME` and no active sandbox, and an unknown `NAME`: the existing
-  messages shared by `git fetch`;
-- running outside a Git repository or inside a sandbox clone: the existing
-  messages shared by all sandbox commands;
+- no `NAME` and no active sandbox, and an unknown `NAME`: the same messages
+  as `git fetch`;
+- running outside a Git repository or inside a sandbox clone: the same
+  messages as every sandbox command;
 - a changed definition that cannot be restored:
   `the definition of sandbox "NAME" was changed in the sandbox (REASON) and could not be restored: ERROR`.
 
@@ -559,8 +559,9 @@ and base precedence.
   `.workshop/` file, or several `.workshop/` files) is rejected; nothing is
   left behind.
 - A trusted copy of the generated definition is kept outside the clone.
-  Deleting a sandbox uses it to restore the definition before the workshop
-  is removed.
+  `git fetch`, `git push`, `status`, and `sandbox delete` use it to restore
+  the definition before any Workshop command runs against the sandbox; see
+  [Safety rules](#safety-rules).
 
 ## Where the data lives
 

@@ -67,7 +67,7 @@ printed to standard error and exit with status 1. Success and help exit with
 status 0. Git failures and hostname lookup failures are not reliably reflected
 in that exit status; see below.
 
-The first arguments `sandbox`, `git`, and `status` now select command
+The first arguments `sandbox`, `git`, and `status` select command
 families and commands ([sandbox commands](sandboxes.md), `git fetch`,
 `git push`, `my-workshop status [NAME]`) instead of a YAML path. A workshop
 YAML literally named `sandbox`, `git`, or `status` must be written as
