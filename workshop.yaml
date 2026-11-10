@@ -3,3 +3,9 @@ base: ubuntu@26.04
 sdks:
   - name: go
     channel: 1.26
+
+actions:
+  build: |
+    go build -o my-workshop ./cmd/my-workshop
+  run: |
+    ./my-workshop "$@"
