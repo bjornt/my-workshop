@@ -86,10 +86,13 @@ func formatStatus(r sandbox.StatusReport) []string {
 	}
 
 	base := short(r.Base)
-	if r.BaseBranch != "" {
-		base += " (base branch " + r.BaseBranch + ")"
-	} else {
-		base += " (no base branch)"
+	switch {
+	case r.BaseRef == "":
+		base += " (no base ref)"
+	case r.BaseRefRemote:
+		base += " (base ref " + r.BaseRef + ")"
+	default:
+		base += " (base branch " + r.BaseRef + ")"
 	}
 	lines = append(lines, field("Base:", base))
 
@@ -167,7 +170,7 @@ func formatStatus(r sandbox.StatusReport) []string {
 		case !b.ContainsBase:
 			state = "does not contain the base " + short(r.Base) + "; the next fetch will reject it"
 			if r.BaseFromPush {
-				state += " (rebase or merge it onto host/" + r.BaseBranch + ")"
+				state += " (rebase or merge it onto host/" + r.BaseRef + ")"
 			}
 		case b.Unfetched == 0:
 			state = "nothing to fetch"

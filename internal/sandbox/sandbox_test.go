@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -829,4 +830,45 @@ func TestDelete(t *testing.T) {
 			t.Fatalf("active = %q (err %v), want empty", active, err)
 		}
 	})
+}
+
+func TestStateMigrationBaseBranch(t *testing.T) {
+	p, _ := newProject(t, true)
+	head := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "HEAD"))
+	dir := p.stateDir("one")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := fmt.Sprintf(`{"name":"one","branch":"sandbox/one","base":%q,"definition":"workshop.yaml","created":"2026-01-01T00:00:00Z","base_branch":"main"}`, head)
+	path := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := p.load("one")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if st.BaseRef != "main" {
+		t.Fatalf("BaseRef = %q, want main from base_branch", st.BaseRef)
+	}
+	if st.BaseBranch != "" {
+		t.Fatalf("BaseBranch = %q, want it cleared after load", st.BaseBranch)
+	}
+	if baseRefRemote(p.Repo, st.BaseRef) {
+		t.Fatalf("migrated base ref %q should render as a base branch", st.BaseRef)
+	}
+	if err := p.save(st); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "base_branch") {
+		t.Fatalf("saved state.json still contains base_branch:\n%s", data)
+	}
+	if !strings.Contains(string(data), `"base_ref": "main"`) {
+		t.Fatalf("saved state.json should record base_ref main:\n%s", data)
+	}
 }

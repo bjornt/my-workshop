@@ -311,11 +311,11 @@ func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclu
 		for _, h := range dropped {
 			fmt.Fprintf(&b, "\n  %s (%s)", sanitize(h.Branch), shortSHA(h.Tip))
 		}
-		// The base is the tip recorded by the last push of the base branch:
+		// The base is the tip recorded by the last push of the base ref:
 		// the rejection most likely means the sandbox has not integrated the
 		// latest push yet.
-		if st.BaseBranch != "" && st.Pushed[st.BaseBranch] == st.Base {
-			fmt.Fprintf(&b, "\nTheir history was rewritten, the base was dropped, or they do not include the latest push of %s: rebase or merge them onto host/%s inside the workshop. Nothing was changed in %s.", st.BaseBranch, st.BaseBranch, p.Repo)
+		if st.BaseRef != "" && st.Pushed[st.BaseRef] == st.Base {
+			fmt.Fprintf(&b, "\nTheir history was rewritten, the base was dropped, or they do not include the latest push of %s: rebase or merge them onto host/%s inside the workshop. Nothing was changed in %s.", st.BaseRef, st.BaseRef, p.Repo)
 		} else {
 			fmt.Fprintf(&b, "\nTheir history was rewritten or the base was dropped. Inspect them inside the workshop; nothing was changed in %s.", p.Repo)
 		}

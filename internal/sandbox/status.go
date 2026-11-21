@@ -41,14 +41,16 @@ const statusScript = `set -eu; cd "$1"; base=$2; shift 2; ` +
 // StatusReport describes one sandbox for `my-workshop status`. Strings that
 // come from the sandbox are sanitized.
 type StatusReport struct {
-	Name       string
-	Active     bool
-	Path       string
-	Base       string // full trusted base commit
-	BaseBranch string // "" when the sandbox has no base branch
+	Name    string
+	Active  bool
+	Path    string
+	Base    string // full trusted base commit
+	BaseRef string // "" when the sandbox has no base ref
+	// BaseRefRemote is true when BaseRef is a remote-tracking ref, or can no
+	// longer be resolved, so it renders as a "base ref"; false for a branch.
+	BaseRefRemote bool
 	// BaseFromPush is true when the base is the tip recorded by the last push
-	// of the base branch, so a rejected branch should be rebased onto
-	// host/BaseBranch.
+	// of BaseRef, so a rejected branch should be rebased onto host/BaseRef.
 	BaseFromPush bool
 	// Workshop is Workshop's status for the sandbox ("Ready", "Stopped",
 	// "Off", ...), "Missing" when the clone directory is gone, or "Unknown"
@@ -108,12 +110,13 @@ func (p *Project) Status(name string, ws workshop.Workshop) (StatusReport, error
 	}
 	tree := p.TreeDir(name)
 	r := StatusReport{
-		Name:         name,
-		Active:       name == active,
-		Path:         tree,
-		Base:         st.Base,
-		BaseBranch:   st.BaseBranch,
-		BaseFromPush: st.BaseBranch != "" && st.Pushed[st.BaseBranch] == st.Base,
+		Name:          name,
+		Active:        name == active,
+		Path:          tree,
+		Base:          st.Base,
+		BaseRef:       st.BaseRef,
+		BaseRefRemote: baseRefRemote(p.Repo, st.BaseRef),
+		BaseFromPush:  st.BaseRef != "" && st.Pushed[st.BaseRef] == st.Base,
 	}
 	if st.LastFetch != nil {
 		lf := *st.LastFetch
@@ -172,6 +175,21 @@ func (p *Project) Status(name string, ws workshop.Workshop) (StatusReport, error
 	}
 	r.Git = g
 	return r, nil
+}
+
+// baseRefRemote reports whether ref is a remote-tracking ref, or can no
+// longer be resolved, so the status line renders it as a "base ref". A ref
+// that resolves as a local branch wins, matching Git's lookup precedence; ""
+// is neither.
+func baseRefRemote(repo, ref string) bool {
+	if ref == "" {
+		return false
+	}
+	_, full, err := classifyRef(repo, ref)
+	if err != nil {
+		return true
+	}
+	return strings.HasPrefix(full, "refs/remotes/")
 }
 
 // knownTips returns the base followed by every recorded fetched and pushed

@@ -21,7 +21,7 @@ report what it received.
 
 Git also refuses to lose a recorded base silently: a fetch rejects any branch
 that drops or rewrites the sandbox's base. Once the host hands the sandbox new
-commits on the branch the sandbox was created from, that recorded base would
+commits on the ref the sandbox was created from, that recorded base would
 otherwise reject exactly the work the push was meant to enable.
 
 ## Decision
@@ -35,12 +35,13 @@ otherwise reject exactly the work the push was meant to enable.
   working tree are untouched. Because data flows from trusted to untrusted,
   the host needs no quarantine and no `fsck` on this path: if the sandbox lies
   about success, only the sandbox's own later fetches are affected.
-- **Base moving rule.** `sandbox create` records the host branch that `--from`
-  named (the *base branch*). Only a push of that branch moves the trusted base
-  to the pushed tip. After that, every branch must contain the new base, so
-  the fetch rule and its incremental bundle exclusions follow automatically:
-  the base is the commit the sandbox demonstrably received.
-- **Delete safety.** The tips of pushed branches are recorded in the state
+- **Base moving rule.** `sandbox create` records the host ref that `--from`
+  named (the *base ref*): a local branch or a remote-tracking ref. Only a push
+  of that ref moves the trusted base to the pushed tip. After that, every
+  branch must contain the new base, so the fetch rule and its incremental
+  bundle exclusions follow automatically: the base is the commit the sandbox
+  demonstrably received.
+- **Delete safety.** The tips of pushed refs are recorded in the state
   directory next to the fetched tips, and `sandbox delete` without `--force`
   counts a sandbox branch that only points at recorded pushed tips, the base,
   or fetched tips as having nothing unfetched.
@@ -49,7 +50,7 @@ otherwise reject exactly the work the push was meant to enable.
 
 - Branches that predate a base move must be rebased or merged before the next
   fetch. Fetch before pushing when that matters; the fetch rejection names
-  `host/BRANCH` as the target.
+  `host/REF` as the target.
 - Pushed tips are recorded only after Git inside the workshop reports success,
   so a failure leaves the recorded base and pushed tips unchanged.
 - Transfer cost is proportional to the host's changes since the base, as for
@@ -73,5 +74,5 @@ otherwise reject exactly the work the push was meant to enable.
   these cannot tell a branch that has not been rebased yet from one that was
   rebased and then dropped pushed commits, so the check would no longer detect
   rewrites of host-supplied history.
-- **Moving the base on any pushed branch**: rejected because unrelated
+- **Moving the base on any pushed ref**: rejected because unrelated
   reference branches would invalidate all sandbox work.

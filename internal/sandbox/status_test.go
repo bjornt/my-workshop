@@ -181,7 +181,7 @@ func TestStatusAfterPush(t *testing.T) {
 		t.Fatalf("Status: %v", err)
 	}
 	if !r.BaseFromPush {
-		t.Fatal("BaseFromPush should be true after pushing the base branch")
+		t.Fatal("BaseFromPush should be true after pushing the base ref")
 	}
 	got := map[string]BranchStatus{}
 	for _, b := range r.Git.Branches {

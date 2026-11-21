@@ -19,7 +19,7 @@ Move commits and untracked files between this repository and a sandbox. NAME def
 Commands:
   fetch [NAME]                                   Fetch the sandbox's branches into refs/remotes/sandbox/NAME/ after verifying them
   fetch [NAME] --untracked [--force] [PATH...]   Copy the sandbox's untracked files (default: all) into this working tree
-  push [NAME [BRANCH...]]                        Send host branches (default: the base branch) to refs/remotes/host/ in the sandbox
+  push [NAME [REF...]]                           Send host branches or remote-tracking refs (default: the base ref) to refs/remotes/host/ in the sandbox
   push [NAME] --untracked [--force] [PATH...]    Copy this working tree's untracked files (default: all) into the sandbox
 `
 
@@ -105,7 +105,7 @@ func runGitPush(argv []string, ws workshop.Workshop, log yamlconfig.Logger) erro
 	fs := flag.NewFlagSet("my-workshop git push", flag.ContinueOnError)
 	force := fs.Bool("force", false, "overwrite existing files with different content (with --untracked)")
 	fs.Usage = func() {
-		fmt.Fprint(fs.Output(), "usage: my-workshop git push [NAME [BRANCH...]]\n       my-workshop git push [NAME] --untracked [--force] [PATH...]\n")
+		fmt.Fprint(fs.Output(), "usage: my-workshop git push [NAME [REF...]]\n       my-workshop git push [NAME] --untracked [--force] [PATH...]\n")
 	}
 	if err := parseSandboxFlags(fs, rest); err != nil {
 		return err
@@ -124,9 +124,9 @@ func runGitPush(argv []string, ws workshop.Workshop, log yamlconfig.Logger) erro
 		}
 		return p.PushUntracked(fs.Arg(0), sandbox.UntrackedOptions{Paths: paths, Force: *force}, ws, sandbox.Logger(log))
 	}
-	var branches []string
+	var refs []string
 	if fs.NArg() > 1 {
-		branches = fs.Args()[1:]
+		refs = fs.Args()[1:]
 	}
-	return p.Push(fs.Arg(0), branches, ws, sandbox.Logger(log))
+	return p.Push(fs.Arg(0), refs, ws, sandbox.Logger(log))
 }

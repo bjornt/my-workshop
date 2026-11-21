@@ -7,6 +7,7 @@ import (
 	"io"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -128,10 +129,11 @@ func resolveCommit(repo, ref string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
-// baseBranchOf returns the host branch, without "refs/heads/", that from
-// names (HEAD on a branch, a branch name, or refs/heads/NAME), or "" when
-// from names no branch.
-func baseBranchOf(repo, from string) string {
+// baseRefOf returns the host ref, without "refs/heads/" or "refs/remotes/",
+// that from names (HEAD on a branch, a branch name, refs/heads/NAME, a
+// remote-tracking ref such as origin/main, or refs/remotes/ORIGIN/BRANCH), or
+// "" when from names neither a branch nor a remote-tracking ref.
+func baseRefOf(repo, from string) string {
 	if strings.HasPrefix(from, "-") {
 		return ""
 	}
@@ -140,10 +142,69 @@ func baseBranchOf(repo, from string) string {
 		return ""
 	}
 	line := strings.TrimSpace(out)
-	if line == "" || strings.Contains(line, "\n") || !strings.HasPrefix(line, "refs/heads/") {
+	if line == "" || strings.Contains(line, "\n") {
 		return ""
 	}
-	return strings.TrimPrefix(line, "refs/heads/")
+	for _, prefix := range []string{"refs/heads/", "refs/remotes/"} {
+		if strings.HasPrefix(line, prefix) {
+			return strings.TrimPrefix(line, prefix)
+		}
+	}
+	return ""
+}
+
+// classifyRef resolves arg to a display name and a full host ref. The full
+// refs/heads/ and refs/remotes/ forms are used as given; anything else is
+// tried as a local branch first and then as a remote-tracking ref, matching
+// Git's ref lookup precedence. A ref that fails the format check or does not
+// resolve to a commit is rejected with a message naming the ref as displayed.
+func classifyRef(repo, arg string) (display, full string, err error) {
+	fail := func() (string, string, error) {
+		return "", "", fmt.Errorf("no branch or remote-tracking ref named %q in %s", display, repo)
+	}
+	if strings.HasPrefix(arg, "refs/heads/") || strings.HasPrefix(arg, "refs/remotes/") {
+		full = arg
+		display = strings.TrimPrefix(strings.TrimPrefix(arg, "refs/heads/"), "refs/remotes/")
+		if _, err := runGit(repo, "check-ref-format", full); err != nil {
+			return fail()
+		}
+		if _, err := runGit(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", full+"^{commit}"); err != nil {
+			return fail()
+		}
+		return display, full, nil
+	}
+	display = arg
+	for _, prefix := range []string{"refs/heads/", "refs/remotes/"} {
+		candidate := prefix + arg
+		if _, err := runGit(repo, "check-ref-format", candidate); err != nil {
+			continue
+		}
+		if _, err := runGit(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", candidate+"^{commit}"); err == nil {
+			return display, candidate, nil
+		}
+	}
+	return fail()
+}
+
+// upstreamBehind reports the configured upstream of a host branch and how
+// many commits the branch is behind it. ok is false when the branch has no
+// upstream, is not behind, or either Git query fails, so callers can treat a
+// warning as optional.
+func upstreamBehind(repo, branch string) (upstream string, count int, ok bool) {
+	out, err := runGit(repo, "rev-parse", "--abbrev-ref", branch+"@{upstream}")
+	if err != nil {
+		return "", 0, false
+	}
+	upstream = strings.TrimSpace(out)
+	out, err = runGit(repo, "rev-list", "--count", branch+".."+upstream)
+	if err != nil {
+		return "", 0, false
+	}
+	count, err = strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || count == 0 {
+		return "", 0, false
+	}
+	return upstream, count, true
 }
 
 // cloneInto creates a self-contained clone of repo at commit on a new branch:

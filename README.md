@@ -17,7 +17,7 @@ Workshop environment, and launches and provisions that workshop. Coding
 agents work in the clone without seeing your checkout's `.git` directory,
 and your checkout — including its Workshop YAML and additions file — is
 never modified. `my-workshop git push` sends new host commits on the base
-branch into the sandbox as remote-tracking refs, and `my-workshop git fetch`
+ref into the sandbox as remote-tracking refs, and `my-workshop git fetch`
 later brings the sandbox's commits back into your repository under a
 verified remote-tracking namespace, so nothing lands before Git's object
 checks and the sandbox's history check pass. Untracked files such as specs
@@ -81,7 +81,7 @@ From the project directory where you would normally run `workshop launch`:
 my-workshop sandbox create
 workshop shell --project ~/.local/share/my-workshop/projects/<repo>-<hash>/trees/<repo>-sandbox-1
 my-workshop status                              # check the sandbox: workshop, unfetched work, definition
-my-workshop git push                            # send new host commits on the base branch to the sandbox
+my-workshop git push                            # send new host commits on the base ref to the sandbox
 my-workshop git push --untracked docs/specs     # copy untracked specs into the sandbox
 my-workshop git fetch                           # bring the sandbox's commits back, verified
 my-workshop git fetch --untracked               # bring the agent's untracked notes back, verified

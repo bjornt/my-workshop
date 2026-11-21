@@ -1,7 +1,9 @@
 package sandbox
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -18,7 +20,7 @@ func sandboxLocal(t *testing.T, tree string) string {
 		gitenv.RunGit(t, tree, "status", "--porcelain")
 }
 
-func TestPushDeliversBaseBranchAndMovesBase(t *testing.T) {
+func TestPushDeliversBaseRefAndMovesBase(t *testing.T) {
 	p, fake, tree := fetchProject(t)
 	before, err := p.load("one")
 	if err != nil {
@@ -258,7 +260,7 @@ func TestPushOtherBranchKeepsBase(t *testing.T) {
 	}
 }
 
-func TestPushDefaultNeedsBaseBranch(t *testing.T) {
+func TestPushDefaultNeedsBaseRef(t *testing.T) {
 	t.Run("commit id", func(t *testing.T) {
 		p, fake, _ := fetchProject(t)
 		sha := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "HEAD"))
@@ -272,8 +274,8 @@ func TestPushDefaultNeedsBaseBranch(t *testing.T) {
 
 		log, _ := capture()
 		pushErr := p.Push("two", nil, fake, log)
-		if pushErr == nil || !strings.Contains(pushErr.Error(), "has no base branch") {
-			t.Fatalf("expected the no-base-branch error, got: %v", pushErr)
+		if pushErr == nil || !strings.Contains(pushErr.Error(), "has no base ref") {
+			t.Fatalf("expected the no-base-ref error, got: %v", pushErr)
 		}
 		log, _ = capture()
 		if err := p.Push("two", []string{"main"}, fake, log); err != nil {
@@ -320,18 +322,18 @@ func TestPushDefaultNeedsBaseBranch(t *testing.T) {
 		if err != nil {
 			t.Fatalf("load: %v", err)
 		}
-		if st.BaseBranch != "" {
-			t.Fatalf("BaseBranch = %q, want empty for a tag", st.BaseBranch)
+		if st.BaseRef != "" {
+			t.Fatalf("BaseRef = %q, want empty for a tag", st.BaseRef)
 		}
 		log, _ := capture()
 		pushErr := p.Push("two", nil, fake, log)
-		if pushErr == nil || !strings.Contains(pushErr.Error(), "has no base branch") {
-			t.Fatalf("expected the no-base-branch error, got: %v", pushErr)
+		if pushErr == nil || !strings.Contains(pushErr.Error(), "has no base ref") {
+			t.Fatalf("expected the no-base-ref error, got: %v", pushErr)
 		}
 	})
 }
 
-func TestPushUnknownBranch(t *testing.T) {
+func TestPushUnknownRef(t *testing.T) {
 	p, fake, tree := fetchProject(t)
 	stBefore, err := p.load("one")
 	if err != nil {
@@ -339,14 +341,18 @@ func TestPushUnknownBranch(t *testing.T) {
 	}
 	callsBefore := len(fake.Project(tree).Calls)
 
-	log, _ := capture()
-	err = p.Push("one", []string{"nope"}, fake, log)
-	if err == nil || !strings.Contains(err.Error(), "no branch named") {
-		t.Fatalf("expected the unknown-branch error, got: %v", err)
-	}
-	err = p.Push("one", []string{"main@{1}"}, fake, log)
-	if err == nil || !strings.Contains(err.Error(), "no branch named") {
-		t.Fatalf("expected the unknown-branch error for reflog syntax, got: %v", err)
+	for _, tc := range []struct{ ref, named string }{
+		{"nosuch", "nosuch"},
+		{"main@{1}", "main@{1}"},
+		{"refs/heads/nosuch", "nosuch"},
+		{"refs/tags/v1", "refs/tags/v1"},
+	} {
+		log, _ := capture()
+		err := p.Push("one", []string{tc.ref}, fake, log)
+		want := fmt.Sprintf("no branch or remote-tracking ref named %q in %s", tc.named, p.Repo)
+		if err == nil || err.Error() != want {
+			t.Fatalf("Push(%q) error = %v, want %q", tc.ref, err, want)
+		}
 	}
 
 	if calls := len(fake.Project(tree).Calls); calls != callsBefore {
@@ -356,7 +362,7 @@ func TestPushUnknownBranch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if st.Base != stBefore.Base || st.BaseBranch != stBefore.BaseBranch || len(st.Pushed) != len(stBefore.Pushed) {
+	if st.Base != stBefore.Base || st.BaseRef != stBefore.BaseRef || len(st.Pushed) != len(stBefore.Pushed) {
 		t.Fatalf("state changed: was %+v, now %+v", stBefore, st)
 	}
 }
@@ -429,5 +435,226 @@ func TestDeleteAcceptsPushedTips(t *testing.T) {
 	log, _ = capture()
 	if err := p.Delete("one", false, fake, log); err != nil {
 		t.Fatalf("Delete should accept a branch at a pushed tip: %v", err)
+	}
+}
+
+// addOrigin creates a bare sibling repository, adds it as origin, pushes main
+// to it, and fetches it back so origin/main exists without changing main.
+func addOrigin(t *testing.T) {
+	t.Helper()
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	gitenv.RunGit(t, ".", "init", "--quiet", "--bare", "-b", "main", bare)
+	gitenv.RunGit(t, ".", "remote", "add", "origin", bare)
+	gitenv.RunGit(t, ".", "push", "--quiet", "-u", "origin", "main")
+	gitenv.RunGit(t, ".", "fetch", "--quiet", "origin")
+}
+
+// advanceOrigin commits file with content in a scratch clone of origin and
+// pushes it back, then updates origin/main in the current repository. The
+// local main stays where it was.
+func advanceOrigin(t *testing.T, file, content, msg string) {
+	t.Helper()
+	url := strings.TrimSpace(gitenv.RunGit(t, ".", "remote", "get-url", "origin"))
+	clone := filepath.Join(t.TempDir(), "advance")
+	gitenv.RunGit(t, ".", "clone", "--quiet", url, clone)
+	gitenv.RunGit(t, clone, "config", "user.email", "dev@example.com")
+	gitenv.RunGit(t, clone, "config", "user.name", "Dev")
+	if err := os.WriteFile(filepath.Join(clone, file), []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", file, err)
+	}
+	gitenv.RunGit(t, clone, "add", "--", file)
+	gitenv.RunGit(t, clone, "commit", "-m", msg)
+	gitenv.RunGit(t, clone, "push", "--quiet", "origin", "main")
+	gitenv.RunGit(t, ".", "fetch", "--quiet", "origin")
+}
+
+func TestPushDefaultPushesRemoteBaseRef(t *testing.T) {
+	p, fake := newProject(t, true)
+	gitenv.CommitFile(t, ".", "README.md", "hi\n")
+	addOrigin(t)
+	advanceOrigin(t, "remote.txt", "remote\n", "remote work")
+
+	if err := p.Create(CreateOptions{Name: "one", From: "origin/main"}, fake, noopLogger); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	st, err := p.load("one")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	remoteTip := func() string {
+		return strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "origin/main"))
+	}
+	if st.BaseRef != "origin/main" || st.Base != remoteTip() {
+		t.Fatalf("create state: BaseRef = %q, Base = %q, want origin/main at %q", st.BaseRef, st.Base, remoteTip())
+	}
+
+	advanceOrigin(t, "later.txt", "later\n", "later work")
+	want := remoteTip()
+	hostBefore := hostRefs(t)
+	log, logs := capture()
+	if err := p.Push("one", nil, fake, log); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+
+	tree := p.TreeDir("one")
+	if got := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "refs/remotes/host/origin/main")); got != want {
+		t.Fatalf("clone refs/remotes/host/origin/main = %q, want %q", got, want)
+	}
+	if after := hostRefs(t); after != hostBefore {
+		t.Fatalf("host state changed:\nbefore: %q\nafter:  %q", hostBefore, after)
+	}
+	after, err := p.load("one")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if after.Base != want || after.Pushed["origin/main"] != want {
+		t.Fatalf("state after push: Base = %q, Pushed = %v, want both %q", after.Base, after.Pushed, want)
+	}
+	if got := logLine(*logs, "host/origin/main:"); !strings.Contains(got, "host/origin/main: new, now "+shortSHA(want)) {
+		t.Fatalf("ref line = %q, want 'new, now %s'", got, shortSHA(want))
+	}
+	baseLine := logLine(*logs, "The base of sandbox one moved")
+	if !strings.Contains(baseLine, "to "+shortSHA(want)) || !strings.Contains(baseLine, "host/origin/main") {
+		t.Fatalf("base line = %q, want it to name the new base and host/origin/main", baseLine)
+	}
+	assertTmpEmpty(t, p)
+}
+
+func TestPushAcceptsRemoteTrackingArg(t *testing.T) {
+	p, fake, tree := fetchProject(t)
+	addOrigin(t)
+	advanceOrigin(t, "remote.txt", "remote\n", "remote work")
+
+	want := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "origin/main"))
+	stBefore, err := p.load("one")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	for _, refs := range [][]string{
+		{"origin/main"},
+		{"refs/remotes/origin/main"},
+		{"origin/main", "refs/remotes/origin/main"},
+	} {
+		log, logs := capture()
+		if err := p.Push("one", refs, fake, log); err != nil {
+			t.Fatalf("Push(%v): %v", refs, err)
+		}
+		if got := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "refs/remotes/host/origin/main")); got != want {
+			t.Fatalf("Push(%v): clone ref = %q, want %q", refs, got, want)
+		}
+		n := 0
+		for _, l := range *logs {
+			if strings.Contains(l, "host/origin/main:") {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Fatalf("Push(%v) reported host/origin/main %d times: %v", refs, n, *logs)
+		}
+		st, err := p.load("one")
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if st.Base != stBefore.Base {
+			t.Fatalf("Push(%v) moved the base from %q to %q", refs, stBefore.Base, st.Base)
+		}
+		if st.Pushed["origin/main"] != want {
+			t.Fatalf("Pushed = %v, want origin/main at %q", st.Pushed, want)
+		}
+	}
+	if got := strings.TrimSpace(gitenv.RunGit(t, tree, "for-each-ref", "--format=%(refname)", "refs/remotes/host/")); got != "refs/remotes/host/origin/main" {
+		t.Fatalf("refs/remotes/host/ = %q, want only host/origin/main", got)
+	}
+}
+
+func TestPushRemoteHEADHasNoSpecialMeaning(t *testing.T) {
+	p, fake, tree := fetchProject(t)
+	addOrigin(t)
+	gitenv.RunGit(t, ".", "remote", "set-head", "origin", "-a")
+	want := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "origin/main"))
+	stBefore, err := p.load("one")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	log, logs := capture()
+	if err := p.Push("one", []string{"origin/HEAD"}, fake, log); err != nil {
+		t.Fatalf("Push origin/HEAD: %v", err)
+	}
+	if got := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "refs/remotes/host/origin/HEAD")); got != want {
+		t.Fatalf("clone refs/remotes/host/origin/HEAD = %q, want %q", got, want)
+	}
+	if got := logLine(*logs, "host/origin/HEAD:"); !strings.Contains(got, "host/origin/HEAD: new, now "+shortSHA(want)) {
+		t.Fatalf("ref line = %q, want 'new, now %s'", got, shortSHA(want))
+	}
+	st, err := p.load("one")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if st.Base != stBefore.Base || st.Pushed["origin/HEAD"] != want {
+		t.Fatalf("state after push: Base = %q, Pushed = %v", st.Base, st.Pushed)
+	}
+}
+
+func TestPushWarnsWhenBehindUpstream(t *testing.T) {
+	p, fake := newProject(t, true)
+	gitenv.CommitFile(t, ".", "README.md", "hi\n")
+	addOrigin(t)
+	if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	tree := p.TreeDir("one")
+
+	advanceOrigin(t, "one.txt", "1\n", "one")
+	hostBefore := hostRefs(t)
+	log, logs := capture()
+	if err := p.Push("one", []string{"main"}, fake, log); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	warning := logLine(*logs, "warning:")
+	if !strings.Contains(warning, "main is 1 commit behind origin/main") || !strings.Contains(warning, "push origin/main instead") {
+		t.Fatalf("warning = %q, want singular commit and the origin/main hint", warning)
+	}
+	if after := hostRefs(t); after != hostBefore {
+		t.Fatalf("host state changed:\nbefore: %q\nafter:  %q", hostBefore, after)
+	}
+	if got := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "refs/remotes/host/main")); got != strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main")) {
+		t.Fatalf("push should proceed and deliver host/main, got %q", got)
+	}
+
+	advanceOrigin(t, "two.txt", "2\n", "two")
+	advanceOrigin(t, "three.txt", "3\n", "three")
+	log, logs = capture()
+	if err := p.Push("one", []string{"main"}, fake, log); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	if warning := logLine(*logs, "warning:"); !strings.Contains(warning, "main is 3 commits behind origin/main") {
+		t.Fatalf("warning = %q, want 3 commits behind", warning)
+	}
+
+	gitenv.RunGit(t, ".", "checkout", "-b", "solo")
+	hostBefore = hostRefs(t)
+	log, logs = capture()
+	if err := p.Push("one", []string{"solo"}, fake, log); err != nil {
+		t.Fatalf("Push solo: %v", err)
+	}
+	if warning := logLine(*logs, "warning:"); warning != "" {
+		t.Fatalf("a branch without an upstream must not warn, got %q", warning)
+	}
+	if after := hostRefs(t); after != hostBefore {
+		t.Fatalf("host state changed pushing an upstream-less branch:\nbefore: %q\nafter:  %q", hostBefore, after)
+	}
+
+	gitenv.RunGit(t, ".", "checkout", "main")
+	hostBefore = hostRefs(t)
+	log, logs = capture()
+	if err := p.Push("one", []string{"origin/main"}, fake, log); err != nil {
+		t.Fatalf("Push origin/main: %v", err)
+	}
+	if warning := logLine(*logs, "warning:"); warning != "" {
+		t.Fatalf("pushing a remote-tracking ref must not warn, got %q", warning)
+	}
+	if after := hostRefs(t); after != hostBefore {
+		t.Fatalf("host state changed pushing origin/main:\nbefore: %q\nafter:  %q", hostBefore, after)
 	}
 }

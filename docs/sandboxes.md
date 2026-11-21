@@ -34,7 +34,7 @@ my-workshop sandbox list
 my-workshop sandbox switch NAME
 my-workshop sandbox delete NAME [--force]
 my-workshop git fetch [NAME]
-my-workshop git push [NAME [BRANCH...]]
+my-workshop git push [NAME [REF...]]
 my-workshop git fetch [NAME] --untracked [--force] [PATH...]
 my-workshop git push [NAME] --untracked [--force] [PATH...]
 my-workshop status [NAME]              # the same as 'my-workshop sandbox status [NAME]'
@@ -154,7 +154,7 @@ Fetched sandbox fix-login (base 1a2b3c4) into refs/remotes/sandbox/fix-login/:
   rule rejects those branches.
 - **The base rule:** every fetched branch must contain the sandbox's trusted
   base commit: the commit the sandbox was created from, or the tip of a later
-  push of its base branch (see
+  push of its base ref (see
   [Pushing host commits to a sandbox](#pushing-host-commits-to-a-sandbox)).
   A branch whose history was rewritten or that dropped the base is rejected,
   together with the whole fetch:
@@ -165,13 +165,13 @@ Fetched sandbox fix-login (base 1a2b3c4) into refs/remotes/sandbox/fix-login/:
   Their history was rewritten or the base was dropped. Inspect them inside the workshop; nothing was changed in REPO.
   ```
 
-  When the current base is the tip recorded by the last push of the base
-  branch, the rejection names the push and the rebase or merge target instead:
+  When the current base is the tip recorded by the last push of the base ref,
+  the rejection names the push and the rebase or merge target instead:
 
   ```text
   sandbox "NAME" was not fetched: these branches do not contain its base commit e625166:
     sandbox/NAME (4d5e6f7)
-  Their history was rewritten, the base was dropped, or they do not include the latest push of main: rebase or merge them onto host/main inside the workshop. Nothing was changed in REPO.
+  Their history was rewritten, the base was dropped, or they do not include the latest push of origin/main: rebase or merge them onto host/origin/main inside the workshop. Nothing was changed in REPO.
   ```
 
 - All text that comes from the sandbox — branch names, commit subjects, author
@@ -223,66 +223,81 @@ there, and only then moves refs (see
 
 ## Pushing host commits to a sandbox
 
-`my-workshop git push [NAME [BRANCH...]]` sends host branches into a sandbox
-as remote-tracking refs, so an agent that is already working there can rebase
-or merge onto them with normal Git. `NAME` defaults to the active sandbox;
-the first positional argument is always the sandbox, so name it when naming
-branches. A branch is written as `main` or `refs/heads/main`; several
-branches can be pushed at once, and duplicates are pushed once.
+`my-workshop git push [NAME [REF...]]` sends host refs — local branches and
+remote-tracking refs — into a sandbox as remote-tracking refs, so an agent
+that is already working there can rebase or merge onto them with normal Git.
+`NAME` defaults to the active sandbox; the first positional argument is
+always the sandbox, so name it when naming refs. A local branch is written as
+`main` or `refs/heads/main`, a remote-tracking ref as `origin/main` or
+`refs/remotes/origin/main`; several refs can be pushed at once, and
+duplicates are pushed once.
 
 ```console
 $ my-workshop git push
 + workshop list --project /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login --no-headers
-Bundling main for sandbox fix-login
+Bundling origin/main for sandbox fix-login
 Pushed to sandbox fix-login under refs/remotes/host/:
-  host/main: updated, now e625166 (was 1a2b3c4)
-The base of sandbox fix-login moved from 1a2b3c4 to e625166. Every sandbox branch must contain it to be fetched; rebase or merge them onto host/main inside the workshop.
+  host/origin/main: updated, now e625166 (was 1a2b3c4)
+The base of sandbox fix-login moved from 1a2b3c4 to e625166. Every sandbox branch must contain it to be fetched; rebase or merge them onto host/origin/main inside the workshop.
 ```
 
-Inside the workshop the pushed branches appear under `refs/remotes/host/`,
-for example as the target of `git rebase host/main`. A push changes nothing
-else in the sandbox — not `HEAD`, local branches, index, or working tree —
-and nothing in your repository: the bundle is created from your repository
-and streamed into the workshop, where Git receives it, so no sandbox hook or
-configuration ever runs on the host.
+Inside the workshop the pushed refs appear under `refs/remotes/host/`, for
+example as the target of `git rebase host/origin/main` or `git merge
+host/main`. A push changes nothing else in the sandbox — not `HEAD`, local
+branches, index, or working tree — and nothing in your repository: the bundle
+is created from your repository and streamed into the workshop, where Git
+receives it, so no sandbox hook or configuration ever runs on the host.
 
-**The base branch.** `sandbox create` records the branch that `--from` named
-(`HEAD` while a branch is checked out, `main`, or `refs/heads/main`). Without
-`BRANCH...`, that branch is pushed. A sandbox created from a detached `HEAD`,
-a tag, a commit ID, or an expression such as `HEAD~1` has no base branch; it
-can still receive branches named explicitly, but its base never moves.
+**The base ref.** `sandbox create` records the ref that `--from` named: a
+local branch (`HEAD` while a branch is checked out, `main`, or
+`refs/heads/main`) or a remote-tracking ref (`origin/main` or
+`refs/remotes/origin/main`), stored without its prefix. Without `REF...`,
+that ref is pushed. A sandbox created from a detached `HEAD`, a tag, a commit
+ID, or an expression such as `HEAD~1` has no base ref; it can still receive
+refs named explicitly, but its base never moves.
 
-Each pushed branch is reported with its state relative to the previous
-successful push of that branch to this sandbox:
+Each pushed ref is reported with its state relative to the previous
+successful push of that ref to this sandbox:
 
 | State | Meaning |
 | --- | --- |
-| `new, now SHORT` | First push of this branch to the sandbox. |
+| `new, now SHORT` | First push of this ref to the sandbox. |
 | `unchanged, at SHORT` | Same tip as the previous push. |
 | `updated, now SHORT (was OLD)` | The previous pushed tip is an ancestor of the new tip. |
-| `rewritten since the last push, now SHORT (was OLD)` | The host branch was rewritten since the previous push. |
+| `rewritten since the last push, now SHORT (was OLD)` | The host ref was rewritten since the previous push. |
 
-**The base moves.** Pushing the base branch moves the sandbox's trusted base
-to its tip whenever the tip differs from the current base — even when the
-host branch was rewritten or reset to an older commit, because the host is
-trusted. From then on `git fetch` requires every sandbox branch to contain
-the new base, exactly as it required the original base. Branches that predate
-the move must be rebased or merged onto `host/BRANCH` before the next fetch,
-so fetch before pushing when branches should not need a rebase. The base line
-is printed only when the base actually moves: not when the base branch was
-not pushed, and not when its tip already is the base.
+**The base moves.** Pushing the base ref moves the sandbox's trusted base to
+its tip whenever the tip differs from the current base — even when the host
+ref was rewritten or reset to an older commit, because the host is trusted.
+From then on `git fetch` requires every sandbox branch to contain the new
+base, exactly as it required the original base. Branches that predate the
+move must be rebased or merged onto `host/REF` before the next fetch, so
+fetch before pushing when branches should not need a rebase. The base line is
+printed only when the base actually moves: not when the base ref was not
+pushed, and not when its tip already is the base.
 
-Failures — in every case the recorded base and pushed tips stay as they were:
+**Stale local branches.** Before bundling, a pushed local branch that is
+behind its configured upstream prints a warning and the push proceeds:
 
-- No `BRANCH` given and the sandbox has no base branch:
-  `sandbox "NAME" has no base branch because it was not created from a branch; name the branches to push: my-workshop git push NAME BRANCH...`.
-- A named branch does not exist in your repository:
-  `no branch named "BRANCH" in REPO`. Nothing is sent.
+```text
+warning: main is 3 commits behind origin/main; the sandbox will rebase onto stale history — push origin/main instead
+```
+
+`1 commit behind` is used in the singular. Branches without an upstream,
+remote-tracking refs, and upstream queries that fail do not warn. The base
+still moves, because the host is trusted.
+
+Failures — in every case the recorded base and pushed refs stay as they were:
+
+- No `REF` given and the sandbox has no base ref:
+  `sandbox "NAME" has no base ref because it was not created from a branch or a remote-tracking ref; name the refs to push: my-workshop git push NAME REF...`.
+- A named ref does not exist in your repository:
+  `no branch or remote-tracking ref named "REF" in REPO`. Nothing is sent.
 - The sandbox's directory is gone, or its workshop is not `Ready`: the same
   messages as `git fetch`. my-workshop does not start the workshop.
 - Git inside the workshop cannot receive the bundle, for example because the
   sandbox no longer has history that the bundle builds on, or a sandbox ref
-  blocks `refs/remotes/host/BRANCH`:
+  blocks `refs/remotes/host/REF`:
   `could not deliver branches to sandbox "NAME": …` with Git's sanitized
   error output. Refs inside the sandbox may have moved, depending on how far
   Git got; re-running the push after fixing the sandbox is safe.
@@ -462,7 +477,7 @@ Line by line:
 | `Directory:` | The clone directory. When it is gone: `PATH (missing; remove the sandbox with 'my-workshop sandbox delete NAME')`. |
 | `Workshop:` | `Ready, hostname HOST`; `Ready` when Workshop reports no hostname; any other Workshop status verbatim (`Stopped`, `Off`, …); `Missing` when the directory is gone; `Unknown (ERROR)` when Workshop cannot report a status. |
 | `Definition:` | `matches the trusted copy`, or `changed in the sandbox (REASON); restored from the trusted copy`. Omitted when the directory is gone. |
-| `Base:` | The trusted base commit with `(base branch BRANCH)` or `(no base branch)`. |
+| `Base:` | The trusted base commit with `(base branch REF)`, `(base ref REF)` for a remote-tracking base ref, or `(no base ref)`. |
 | `Last fetch:` | `never`; `DATE UTC, passed verification`; or `DATE UTC, failed:` followed by the recorded error, indented. |
 | `HEAD:` | `BRANCH at SHORT`, `detached at SHORT`, or `BRANCH (no commits yet)`. |
 | `Working tree:` | `clean`, or `N changed or untracked path(s)` followed by up to 20 `git status --porcelain` lines and `… and M more` when there are more. |
@@ -476,8 +491,8 @@ Branch states:
   `git fetch` would bring in.
 - `does not contain the base SHORT; the next fetch will reject it`: the
   branch's history was rewritten or the base was dropped. When the base was
-  last moved by a push of the base branch, the line ends with
-  `(rebase or merge it onto host/BRANCH)`.
+  last moved by a push of the base ref, the line ends with
+  `(rebase or merge it onto host/REF)`.
 
 The `HEAD`, working-tree, and branch details come from Git running inside
 the workshop, and they are advisory: a sandbox could report anything.
@@ -573,7 +588,7 @@ absolute path. Each host repository gets its own project directory:
 <data>/my-workshop/
   projects/<repo>-<hash12>/      one per host repository
     project.json                 which sandbox is active
-    sandboxes/<name>/state.json  name, branch, base commit and base branch, definition, created, fetched and pushed tips, last fetch result
+    sandboxes/<name>/state.json  name, branch, base commit and base ref, definition, created, fetched and pushed tips, last fetch result
     sandboxes/<name>/definition.yaml   trusted copy of the generated definition
     tmp/                         scratch space for transfers, removed after each
     trees/<repo>-<name>/         the clone == Workshop project directory
@@ -582,11 +597,14 @@ absolute path. Each host repository gets its own project directory:
 The registry and trusted copies sit outside every clone, so an agent cannot
 alter them. The clones are the only directories mounted into workshops.
 `state.json` records the tip of every branch of the last successful fetch
-(`fetched`) and of every host branch of the last successful push (`pushed`),
+(`fetched`) and of every host ref of the last successful push (`pushed`),
 outside the clone so the agent cannot alter it; branches that no longer exist
-in the sandbox keep their earlier record. It also records the base branch
-(`base_branch`) that `sandbox create --from` named, which the default push
-targets. `last_fetch` records when the last fetch got as far as transferring
+in the sandbox keep their earlier record. Its `pushed` keys are the host refs
+as given (`main`, `origin/main`). It also records the base ref (`base_ref`)
+that `sandbox create --from` named, which the default push targets; a state
+file written by an older version with `base_branch` loads as a branch base
+ref and is saved back with `base_ref`. `last_fetch` records when the last
+fetch got as far as transferring
 the sandbox's branches and whether it passed verification or failed, with its
 error; `my-workshop status` reports it.
 
@@ -698,13 +716,13 @@ sandbox is deleted.
   then re-run. With a very large selection the argument list itself can
   overflow — narrow the `PATH`s instead.
 - **`git push` could not deliver branches** (`could not deliver branches to
-  sandbox …`): a ref inside the sandbox blocks `refs/remotes/host/BRANCH`, or
+  sandbox …`): a ref inside the sandbox blocks `refs/remotes/host/REF`, or
   the sandbox no longer has the history the bundle builds on. Fix the
   blocking ref or the missing history inside the workshop, then re-run the
   push.
-- **`git fetch` rejected after a push** (the rejection names `host/BRANCH`):
-  the sandbox's branches do not include the latest push of the base branch.
-  Rebase or merge them onto `host/BRANCH` inside the workshop, or delete the
+- **`git fetch` rejected after a push** (the rejection names `host/REF`):
+  the sandbox's branches do not include the latest push of the base ref.
+  Rebase or merge them onto `host/REF` inside the workshop, or delete the
   branch, then fetch again.
 - **`git fetch` rejected: a ref update conflict**: a kept namespace ref
   blocks the update. Delete it with
@@ -726,10 +744,10 @@ sandbox is deleted.
 ## Limits
 
 - my-workshop fetches commits out of a sandbox into a remote-tracking
-  namespace and pushes host branches into one, and untracked files in either
-  direction with `git fetch/push --untracked`. Only branches are pushed, and
-  `refs/remotes/host/` is never pruned; tags and detached commits are not
-  fetched. Untracked transfers carry regular files only: not ignored files,
+  namespace and pushes host refs into one, and untracked files in either
+  direction with `git fetch/push --untracked`. Only host branches and
+  remote-tracking refs are pushed, and `refs/remotes/host/` is never pruned;
+  tags and detached commits are not fetched. Untracked transfers carry regular files only: not ignored files,
   empty directories, symbolic links, nested repositories, submodule contents,
   file ownership, timestamps, or permission bits other than the executable
   bit. They neither delete files the sender no longer has nor sync

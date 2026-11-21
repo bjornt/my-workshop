@@ -96,19 +96,23 @@ type State struct {
 	Branch string `json:"branch"`
 	// Base is the trusted base commit. Every fetched branch must contain it.
 	// It starts as the commit the sandbox was created from and moves when
-	// BaseBranch is pushed.
+	// BaseRef is pushed.
 	Base       string    `json:"base"`
 	Definition string    `json:"definition"`
 	Created    time.Time `json:"created"`
 	// Fetched maps each sandbox branch (without "refs/heads/") to the tip
 	// recorded by the last successful fetch that included it.
 	Fetched map[string]string `json:"fetched,omitempty"`
-	// BaseBranch is the host branch, without "refs/heads/", that --from named
-	// when the sandbox was created; "" when it named no branch. Pushing it
-	// moves Base.
+	// BaseRef is the host ref (a branch or a remote-tracking ref, without
+	// "refs/heads/" or "refs/remotes/") that --from named when the sandbox
+	// was created; "" when it named neither. Pushing it moves Base.
+	BaseRef string `json:"base_ref,omitempty"`
+	// BaseBranch is the pre-base_ref key. load reads it for backward
+	// compatibility and clears it, so save never writes it.
 	BaseBranch string `json:"base_branch,omitempty"`
-	// Pushed maps each host branch (without "refs/heads/") to the tip recorded
-	// by the last successful push that included it.
+	// Pushed maps each pushed host ref, as given (a branch or a
+	// remote-tracking ref), to the tip recorded by the last successful push
+	// that included it.
 	Pushed map[string]string `json:"pushed,omitempty"`
 	// LastFetch is the outcome of the last fetch that got as far as
 	// transferring the sandbox's branches; nil before the first one.
@@ -175,11 +179,16 @@ func (p *Project) load(name string) (State, error) {
 	if err := json.Unmarshal(data, &st); err != nil {
 		return State{}, err
 	}
+	if st.BaseRef == "" {
+		st.BaseRef = st.BaseBranch
+	}
+	st.BaseBranch = ""
 	return st, nil
 }
 
 // save records a sandbox's state.
 func (p *Project) save(st State) error {
+	st.BaseBranch = ""
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err

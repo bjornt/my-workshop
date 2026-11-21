@@ -434,7 +434,7 @@ func TestGitDispatch(t *testing.T) {
 		newSandboxRepo(t, "workshop.yaml")
 		log, _ := logger()
 		err := Run([]string{"git"}, fakeworkshop.New(), log)
-		if err == nil || !strings.Contains(err.Error(), "push [NAME [BRANCH...]]") {
+		if err == nil || !strings.Contains(err.Error(), "push [NAME [REF...]]") {
 			t.Fatalf("error should list the push synopsis, got: %v", err)
 		}
 	})
@@ -920,6 +920,45 @@ func TestStatusReportsFailedFetchAndStoppedWorkshop(t *testing.T) {
 	}
 	if slices.ContainsFunc(logs(), func(l string) bool { return strings.HasPrefix(l, "  HEAD:") }) {
 		t.Fatalf("a stopped workshop should have no HEAD line, got:\n%s", strings.Join(logs(), "\n"))
+	}
+}
+
+func TestStatusBaseRefLine(t *testing.T) {
+	base := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name string
+		r    sandbox.StatusReport
+		want string
+	}{
+		{"remote", sandbox.StatusReport{Name: "one", Base: base, BaseRef: "origin/main", BaseRefRemote: true, Workshop: "Missing"}, "  Base:         aaaaaaa (base ref origin/main)"},
+		{"branch", sandbox.StatusReport{Name: "one", Base: base, BaseRef: "main", Workshop: "Missing"}, "  Base:         aaaaaaa (base branch main)"},
+		{"none", sandbox.StatusReport{Name: "one", Base: base, Workshop: "Missing"}, "  Base:         aaaaaaa (no base ref)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := formatStatus(tc.r)
+			if !slices.Contains(lines, tc.want) {
+				t.Fatalf("status should contain %q, got:\n%s", tc.want, strings.Join(lines, "\n"))
+			}
+		})
+	}
+
+	r := sandbox.StatusReport{
+		Name:          "one",
+		Base:          base,
+		BaseRef:       "origin/main",
+		BaseRefRemote: true,
+		BaseFromPush:  true,
+		Workshop:      "Ready",
+		Git: &sandbox.GitStatus{
+			HeadBranch: "sandbox/one",
+			HeadCommit: base,
+			Branches:   []sandbox.BranchStatus{{Name: "sandbox/one", Tip: base}},
+		},
+	}
+	if lines := formatStatus(r); !slices.ContainsFunc(lines, func(l string) bool {
+		return strings.Contains(l, "rebase or merge it onto host/origin/main")
+	}) {
+		t.Fatalf("branch hint should name host/origin/main, got:\n%s", strings.Join(lines, "\n"))
 	}
 }
 

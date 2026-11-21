@@ -608,3 +608,34 @@ func TestFetchRecordsOutcome(t *testing.T) {
 		}
 	})
 }
+
+func TestFetchRejectionNamesBaseRef(t *testing.T) {
+	p, fake := newProject(t, true)
+	gitenv.CommitFile(t, ".", "README.md", "hi\n")
+	addOrigin(t)
+	advanceOrigin(t, "one.txt", "1\n", "one")
+	if err := p.Create(CreateOptions{Name: "one", From: "origin/main"}, fake, noopLogger); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	advanceOrigin(t, "two.txt", "2\n", "two")
+	log, _ := capture()
+	if err := p.Push("one", nil, fake, log); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+
+	log, _ = capture()
+	err := p.Fetch("one", fake, log)
+	if err == nil {
+		t.Fatal("Fetch should reject the sandbox branch that lacks the moved base")
+	}
+	for _, want := range []string{
+		"latest push of origin/main",
+		"onto host/origin/main",
+		"Nothing was changed in " + p.Repo,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("fetch rejection = %v, want it to contain %q", err, want)
+		}
+	}
+}

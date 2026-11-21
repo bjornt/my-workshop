@@ -137,7 +137,7 @@ func (p *Project) Create(opts CreateOptions, ws workshop.Workshop, log Logger) e
 		Name:       name,
 		Branch:     "sandbox/" + name,
 		Base:       commit,
-		BaseBranch: baseBranchOf(p.Repo, from),
+		BaseRef:    baseRefOf(p.Repo, from),
 		Definition: rel,
 		Created:    time.Now().UTC(),
 	}); err != nil {
