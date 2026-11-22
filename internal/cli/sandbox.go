@@ -21,7 +21,6 @@ Work in isolated sandboxes: independent clones of this repository, each with its
 Commands:
   create [NAME] [--from REF] [--base IMAGE]  Clone the repository into a new sandbox and launch its workshop
   list                                       List this repository's sandboxes
-  status [NAME]                              Show a sandbox's workshop, Git, fetch, and definition state
   switch NAME                                Make NAME the active sandbox
   delete NAME [--force]                      Remove a sandbox's workshop and clone (refuses while work is unfetched)
 `
@@ -44,7 +43,7 @@ func runSandbox(argv []string, ws workshop.Workshop, log yamlconfig.Logger) erro
 	case "list":
 		return runSandboxList(args, ws, log)
 	case "status":
-		return runStatus(args, ws, log, "my-workshop sandbox status")
+		return errors.New("'my-workshop sandbox status' was replaced by 'my-workshop info'")
 	case "switch":
 		return runSandboxSwitch(args, log)
 	case "delete":
@@ -87,7 +86,18 @@ func runSandboxCreate(argv []string, ws workshop.Workshop, log yamlconfig.Logger
 	if err != nil {
 		return err
 	}
-	return p.Create(opts, ws, sandbox.Logger(log))
+	created, err := p.Create(opts, ws, sandbox.Logger(log))
+	if err != nil {
+		return err
+	}
+
+	log(fmt.Sprintf("Sandbox %s is ready on branch sandbox/%s (base %s) and is now the active sandbox.", created.Name, created.Name, shortSHA(created.Base)))
+	hint := "To connect, use 'workshop shell --project " + p.TreeDir(created.Name) + "'"
+	if created.Host != "" {
+		hint += " or 'ssh workshop@" + created.Host + "'"
+	}
+	log(hint)
+	return nil
 }
 
 func runSandboxList(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {

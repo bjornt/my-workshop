@@ -264,7 +264,7 @@ func TestPushDefaultNeedsBaseRef(t *testing.T) {
 	t.Run("commit id", func(t *testing.T) {
 		p, fake, _ := fetchProject(t)
 		sha := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "HEAD"))
-		if err := p.Create(CreateOptions{Name: "two", From: sha}, fake, noopLogger); err != nil {
+		if _, err := p.Create(CreateOptions{Name: "two", From: sha}, fake, noopLogger); err != nil {
 			t.Fatalf("Create two: %v", err)
 		}
 		st, err := p.load("two")
@@ -292,7 +292,7 @@ func TestPushDefaultNeedsBaseRef(t *testing.T) {
 
 	t.Run("branch name", func(t *testing.T) {
 		p, fake, _ := fetchProject(t)
-		if err := p.Create(CreateOptions{Name: "two", From: "main"}, fake, noopLogger); err != nil {
+		if _, err := p.Create(CreateOptions{Name: "two", From: "main"}, fake, noopLogger); err != nil {
 			t.Fatalf("Create two: %v", err)
 		}
 		log, _ := capture()
@@ -303,7 +303,7 @@ func TestPushDefaultNeedsBaseRef(t *testing.T) {
 
 	t.Run("refs/heads/main", func(t *testing.T) {
 		p, fake, _ := fetchProject(t)
-		if err := p.Create(CreateOptions{Name: "two", From: "refs/heads/main"}, fake, noopLogger); err != nil {
+		if _, err := p.Create(CreateOptions{Name: "two", From: "refs/heads/main"}, fake, noopLogger); err != nil {
 			t.Fatalf("Create two: %v", err)
 		}
 		log, _ := capture()
@@ -315,7 +315,7 @@ func TestPushDefaultNeedsBaseRef(t *testing.T) {
 	t.Run("tag", func(t *testing.T) {
 		p, fake, _ := fetchProject(t)
 		gitenv.RunGit(t, ".", "tag", "v1")
-		if err := p.Create(CreateOptions{Name: "two", From: "v1"}, fake, noopLogger); err != nil {
+		if _, err := p.Create(CreateOptions{Name: "two", From: "v1"}, fake, noopLogger); err != nil {
 			t.Fatalf("Create two: %v", err)
 		}
 		st, err := p.load("two")
@@ -474,7 +474,7 @@ func TestPushDefaultPushesRemoteBaseRef(t *testing.T) {
 	addOrigin(t)
 	advanceOrigin(t, "remote.txt", "remote\n", "remote work")
 
-	if err := p.Create(CreateOptions{Name: "one", From: "origin/main"}, fake, noopLogger); err != nil {
+	if _, err := p.Create(CreateOptions{Name: "one", From: "origin/main"}, fake, noopLogger); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	st, err := p.load("one")
@@ -600,7 +600,7 @@ func TestPushWarnsWhenBehindUpstream(t *testing.T) {
 	p, fake := newProject(t, true)
 	gitenv.CommitFile(t, ".", "README.md", "hi\n")
 	addOrigin(t)
-	if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+	if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	tree := p.TreeDir("one")

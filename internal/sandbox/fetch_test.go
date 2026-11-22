@@ -21,7 +21,7 @@ func fetchProject(t *testing.T) (*Project, *fakeworkshop.FakeWorkshop, string) {
 	t.Helper()
 	p, fake := newProject(t, true)
 	gitenv.CommitFile(t, ".", "README.md", "hi\n")
-	if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+	if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	return p, fake, p.TreeDir("one")
@@ -188,8 +188,9 @@ func TestFetchUsesActiveSandboxByDefault(t *testing.T) {
 		t.Fatalf("setActive: %v", err)
 	}
 	err := p.Fetch("", fake, noopLogger)
-	if err == nil || !strings.Contains(err.Error(), "no active sandbox") {
-		t.Fatalf("expected the no-active-sandbox error, got: %v", err)
+	want := `no sandbox for branch "main" and no active sandbox; launch one with 'my-workshop launch' or name one: one`
+	if err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
 	}
 }
 
@@ -492,7 +493,7 @@ func TestSandboxCommandsNeverRunHostGit(t *testing.T) {
 
 	// Positive control: the same plant must fire when host Git really runs in
 	// a clone, proving the sentinel could have caught a violation.
-	if err := p.Create(CreateOptions{Name: "two"}, fake, noopLogger); err != nil {
+	if _, err := p.Create(CreateOptions{Name: "two"}, fake, noopLogger); err != nil {
 		t.Fatalf("Create two: %v", err)
 	}
 	plantSentinel(t, p.TreeDir("two"), sentinel)
@@ -614,7 +615,7 @@ func TestFetchRejectionNamesBaseRef(t *testing.T) {
 	gitenv.CommitFile(t, ".", "README.md", "hi\n")
 	addOrigin(t)
 	advanceOrigin(t, "one.txt", "1\n", "one")
-	if err := p.Create(CreateOptions{Name: "one", From: "origin/main"}, fake, noopLogger); err != nil {
+	if _, err := p.Create(CreateOptions{Name: "one", From: "origin/main"}, fake, noopLogger); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 

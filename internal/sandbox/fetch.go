@@ -126,10 +126,10 @@ func parseLog(out string) []commitInfo {
 	return commits
 }
 
-// openSandbox resolves name (the active sandbox when empty), loads its
-// state, and requires its clone directory to exist.
+// openSandbox resolves name (the branch's sandbox, then the active one, when
+// empty), loads its state, and requires its clone directory to exist.
 func (p *Project) openSandbox(name string) (string, State, string, error) {
-	name, err := p.resolveName(name)
+	name, err := p.ResolveName(name)
 	if err != nil {
 		return "", State{}, "", err
 	}
@@ -494,6 +494,6 @@ func (p *Project) checkFetched(name string, st State, pw workshop.Workshop) erro
 	if dirty {
 		b.WriteString("\n  the working tree has uncommitted changes or untracked files")
 	}
-	fmt.Fprintf(&b, "\nFetch commits with 'my-workshop git fetch %s', or re-run with --force to delete it anyway.", name)
+	fmt.Fprintf(&b, "\nFetch commits with 'my-workshop changes pull %s', or re-run with --force to delete it anyway.", name)
 	return errors.New(b.String())
 }

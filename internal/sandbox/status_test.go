@@ -421,8 +421,9 @@ func TestStatusNameResolution(t *testing.T) {
 		t.Fatalf("setActive: %v", err)
 	}
 	_, err = p.Status("", fake)
-	if err == nil || !strings.Contains(err.Error(), "no active sandbox") {
-		t.Fatalf("expected the no-active-sandbox error, got: %v", err)
+	want := `no sandbox for branch "main" and no active sandbox; launch one with 'my-workshop launch' or name one: one`
+	if err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
 	}
 	r, err := p.Status("one", fake)
 	if err != nil {

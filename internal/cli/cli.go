@@ -36,19 +36,25 @@ func ParseArgs(argv []string) (Args, error) {
 
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "usage: %s [--base IMAGE] [--revert] [PATH]\n", fs.Name())
+		fmt.Fprintf(fs.Output(), "       %s launch [--from REF] [--base IMAGE] [--name NAME]\n", fs.Name())
+		fmt.Fprintf(fs.Output(), "       %s shell [NAME]\n", fs.Name())
+		fmt.Fprintf(fs.Output(), "       %s info [NAME|--all]\n", fs.Name())
+		fmt.Fprintf(fs.Output(), "       %s remove [NAME] [--force]\n", fs.Name())
 		fmt.Fprintf(fs.Output(), "       %s sandbox <command> ...\n", fs.Name())
-		fmt.Fprintf(fs.Output(), "       %s status [NAME]\n", fs.Name())
-		fmt.Fprintf(fs.Output(), "       %s git <command> ...\n\n", fs.Name())
+		fmt.Fprintf(fs.Output(), "       %s changes <command> ...\n\n", fs.Name())
 		fmt.Fprint(fs.Output(), "Bootstrap, ignore, and start a workshop environment.\n\n")
 		fmt.Fprint(fs.Output(), "Wraps the standard 'workshop' launch flow so a project's git-tracked\n")
 		fmt.Fprint(fs.Output(), "workshop YAML can be augmented with the SDKs this developer needs without\n")
 		fmt.Fprint(fs.Output(), "ever appearing as a local modification in git.\n\n")
 		fmt.Fprint(fs.Output(), "Use --revert to stop ignoring the YAML.\n\n")
-		fmt.Fprint(fs.Output(), "Running without a command is deprecated; use 'my-workshop sandbox create'.\n\n")
+		fmt.Fprint(fs.Output(), "Running without a command is deprecated; use 'my-workshop launch'.\n\n")
 		fmt.Fprint(fs.Output(), "Commands:\n")
+		fmt.Fprint(fs.Output(), "  launch     Create or re-enter the current branch's sandbox\n")
+		fmt.Fprint(fs.Output(), "  shell      Enter the resolved sandbox\n")
+		fmt.Fprint(fs.Output(), "  info       Show a sandbox's workshop, Git, fetch, and definition state\n")
+		fmt.Fprint(fs.Output(), "  remove     Delete the resolved sandbox\n")
 		fmt.Fprint(fs.Output(), "  sandbox    Manage isolated sandboxes (see 'my-workshop sandbox --help')\n")
-		fmt.Fprint(fs.Output(), "  status     Show a sandbox's workshop, Git, fetch, and definition state\n")
-		fmt.Fprint(fs.Output(), "  git        Move commits between this repository and a sandbox (see 'my-workshop git --help')\n\n")
+		fmt.Fprint(fs.Output(), "  changes    Move commits and untracked files between this repository and a sandbox (see 'my-workshop changes --help')\n\n")
 		fmt.Fprint(fs.Output(), "Positional arguments:\n")
 		fmt.Fprint(fs.Output(), "  PATH    Path to the workshop YAML file ")
 		fmt.Fprint(fs.Output(), "(default: auto-detect workshop.yaml or a single file under .workshop/)\n\n")
@@ -115,14 +121,25 @@ func Run(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
 		backend = workshop.NewRealWorkshop(workshop.Logger(log))
 	}
 
-	if len(argv) > 0 && argv[0] == "sandbox" {
-		return runSandbox(argv[1:], backend, log)
-	}
-	if len(argv) > 0 && argv[0] == "git" {
-		return runGitCommand(argv[1:], backend, log)
-	}
-	if len(argv) > 0 && argv[0] == "status" {
-		return runStatus(argv[1:], backend, log, "my-workshop status")
+	if len(argv) > 0 {
+		switch argv[0] {
+		case "launch":
+			return runLaunch(argv[1:], backend, log)
+		case "shell":
+			return runShell(argv[1:], backend, log)
+		case "info":
+			return runInfo(argv[1:], backend, log)
+		case "remove":
+			return runRemove(argv[1:], backend, log)
+		case "sandbox":
+			return runSandbox(argv[1:], backend, log)
+		case "changes":
+			return runChangesCommand(argv[1:], backend, log)
+		case "git":
+			return gitTombstone(argv[1:])
+		case "status":
+			return errors.New("'my-workshop status' was replaced by 'my-workshop info'")
+		}
 	}
 
 	args, err := ParseArgs(argv)
@@ -134,7 +151,7 @@ func Run(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
 	}
 
 	log("Warning: running my-workshop without a command is deprecated; " +
-		"use 'my-workshop sandbox create' to work in an isolated sandbox instead.")
+		"use 'my-workshop launch' to work in an isolated sandbox instead.")
 
 	path, err := yamlconfig.FindYAML(args.YAML)
 	if err != nil {

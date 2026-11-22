@@ -73,6 +73,16 @@ func isAncestor(repo, a, b string) (bool, error) {
 	return true, nil
 }
 
+// CurrentBranch returns the branch repo has checked out, or "" on a detached
+// HEAD or when Git cannot answer.
+func CurrentBranch(repo string) string {
+	out, err := runGit(repo, "symbolic-ref", "-q", "--short", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
 // canonical resolves a path to its absolute, symlink-free form. Paths that
 // cannot be resolved (typically nonexistent) are returned in absolute form.
 func canonical(path string) string {

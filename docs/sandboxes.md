@@ -9,17 +9,23 @@ environment. Coding agents run inside it without seeing your checkout's
 checkout: its Workshop YAML and additions file are not edited or hidden, and
 its Git state is left alone.
 
-Sandboxes are the recommended way to run `my-workshop`; running
-`my-workshop` without a command (the bare flow) is deprecated but still
-works. See [usage](usage.md) for that flow.
+Sandboxes are the recommended way to run `my-workshop`. On a branch, the
+porcelain covers the loop: [`my-workshop launch`](#launch-shell) creates or
+re-enters that branch's sandbox, `my-workshop shell` enters it,
+`my-workshop info` reports on it, and `my-workshop remove` deletes it. The
+explicit-name plumbing (`sandbox …`, `changes pull`, `changes push`) stays
+underneath for cases the porcelain does not cover. Running `my-workshop` without a command
+(the bare flow) is deprecated but still works; see [usage](usage.md) for that
+flow.
 
 ## Requirements
 
 - [Workshop](https://ubuntu.com/workshop) installed and configured, as for
   the bare flow.
 - `git` 2.31 or later on the host: `sandbox` commands run in your repository
-  and `create` clones it, and `git fetch` uses `rev-parse --path-format` and
-  `fetch --no-write-fetch-head`, which need 2.31.
+  and `create` clones it, and the `changes` transfers use
+  `rev-parse --path-format` and `fetch --no-write-fetch-head`, which need
+  2.31.
 - `git` inside the workshop for the agent. A clone is a real repository, so
   the usual Workshop base image must provide Git (the standard images do).
   Receiving pushes needs `git fetch --atomic` there, which requires Git 2.31.
@@ -28,24 +34,174 @@ works. See [usage](usage.md) for that flow.
 
 ## Commands
 
+The porcelain derives its sandbox from the branch you are on:
+
+```sh
+my-workshop launch [--from REF] [--base IMAGE] [--name NAME]
+my-workshop shell [NAME]
+my-workshop info [NAME|--all]
+my-workshop remove [NAME] [--force]
+```
+
+The plumbing names the sandbox explicitly:
+
 ```sh
 my-workshop sandbox create [NAME] [--from REF] [--base IMAGE]
 my-workshop sandbox list
 my-workshop sandbox switch NAME
 my-workshop sandbox delete NAME [--force]
-my-workshop git fetch [NAME]
-my-workshop git push [NAME [REF...]]
-my-workshop git fetch [NAME] --untracked [--force] [PATH...]
-my-workshop git push [NAME] --untracked [--force] [PATH...]
-my-workshop status [NAME]              # the same as 'my-workshop sandbox status [NAME]'
+my-workshop changes pull [NAME]
+my-workshop changes push [NAME [REF...]]
+my-workshop changes pull [NAME] --untracked [--force] [PATH...]
+my-workshop changes push [NAME] --untracked [--force] [PATH...]
 my-workshop sandbox --help
 ```
 
-All `sandbox` and `git` commands act on the Git repository that contains the
-current working directory. Running them outside a Git repository fails with
+All these commands act on the Git repository that contains the current working
+directory. Running them outside a Git repository fails with
 `sandbox commands must be run inside a git repository`, and running them
 inside a sandbox clone fails with a refusal message; my-workshop never runs
 Git in its own data directory.
+
+## Branches and sandboxes
+
+There is one sandbox per branch. Branch `B` maps to the sandbox name `slug(B)`:
+lowercase, every run of characters outside `[a-z0-9]` collapsed to a single
+hyphen, leading and trailing hyphens trimmed, truncated to 30 bytes — the same
+rule that maps repository directory names to directory slugs.
+`fix-login` → `fix-login`; `feature/oauth_fix` → `feature-oauth-fix`.
+
+A sandbox records the host branch it belongs to in its state. A sandbox created
+with `launch --name NAME`, or by the plumbing (`sandbox create`), records no
+branch, so it is never a branch-derived default.
+
+**Default resolution.** When no `NAME` is given, `shell`, `info`, `remove`, and
+a bare `changes pull`/`changes push` resolve the sandbox in this order:
+
+1. the sandbox derived from the current branch — a name match whose recorded
+   branch is the current branch or is unrecorded;
+2. the active sandbox (the pointer the plumbing sets on create/switch), so
+   reviewing another branch's sandbox still works while you sit on `main`. Every
+   command names the sandbox it acted on, so a fallthrough is visible;
+3. otherwise an error naming the situation and what exists:
+
+   ```text
+   no sandbox for branch "fix-login" and no active sandbox; launch one with 'my-workshop launch' or name one: oauth-fix, spike
+   ```
+
+   On a detached `HEAD` step 1 does not apply; the error is
+   `no active sandbox; launch one with 'my-workshop launch --name NAME' or name one: oauth-fix, spike`.
+   When no sandboxes exist at all, the `or name one: …` part is omitted.
+
+A name match recorded for a *different* branch does not resolve. Slug
+truncation or punctuation can collide — `feature/x` and `feature-x` both derive
+`feature-x` — and when that happens `launch` refuses and names both branches:
+
+```text
+cannot launch: branch "feature/x" derives the sandbox name "feature-x", but that sandbox belongs to branch "feature-x"; name yours with 'my-workshop launch --name NAME'
+```
+
+A sandbox that carries no recorded branch (one created by the plumbing before
+this rule, or with `--name`) is adopted instead: `launch` records the branch,
+logs `Sandbox "fix-login" is now tied to branch "fix-login".`, and re-enters it.
+
+## The porcelain
+
+### Launch, shell
+
+`my-workshop launch` is idempotent. On branch `fix-login` with no sandbox yet,
+it clones the repository at the branch's tip, prepares and hides the Workshop
+definition, launches and provisions the workshop (additions, copies,
+connections — exactly as `sandbox create` does today), records the branch, and
+makes the sandbox active:
+
+```console
+$ my-workshop launch
+Cloning /home/me/src/app at 1a2b3c4 into /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login
+Using additions config: /home/me/src/app/workshop.my.yaml
+Updated SDKs in /home/me/…/app-fix-login/workshop.yaml: added omp
++ workshop launch --project /home/me/…/app-fix-login
++ tar -cf - -C /home/me/.omp . | workshop exec --project /home/me/…/app-fix-login -- tar -xf - -C /home/workshop/.omp
++ workshop connect --project /home/me/…/app-fix-login dev/omp:pi-auth-gateway dev/system:pi-auth-gateway
+Sandbox fix-login is ready on branch sandbox/fix-login (base 1a2b3c4).
+Enter it with 'my-workshop shell' or 'ssh workshop@dev.app-fix-login.wp'.
+```
+
+When the branch's sandbox already exists, `launch` never re-clones: it restores
+the trusted definition if it was changed in the sandbox (logging that it did),
+starts the workshop when it is `Stopped`, re-runs the provisioning copies and
+connections, and prints the same two ready lines. A workshop that is `Off` is
+launched and provisioned from scratch.
+
+- `--from REF` selects the start commit and records the base ref as given;
+  `--base IMAGE` sets the generated definition's base. Both apply only while
+  creating the sandbox — on an existing one they are a usage error:
+  `sandbox "fix-login" already exists; --from and --base apply only when creating it`.
+- `--name NAME` overrides the derived name and unties the sandbox from the
+  branch (no branch is recorded, so it never becomes a branch-derived default).
+  It is the escape from a collision and from a detached `HEAD`, which otherwise
+  refuses: `cannot launch: HEAD is detached, so no branch gives the sandbox a name; name one with 'my-workshop launch --name NAME'`.
+- A dirty host working tree is a warning, not a refusal — the clone holds
+  committed content only:
+
+  ```text
+  warning: 3 uncommitted or untracked paths in /home/me/src/app are not in the sandbox; copy them with 'my-workshop changes push --untracked [PATH...]'
+  ```
+
+  `1 uncommitted or untracked path` is used in the singular.
+- A clone directory that was deleted externally while the state remains refuses
+  with the recovery:
+  `the clone of sandbox "fix-login" is missing; remove it with 'my-workshop remove fix-login' and launch again`.
+
+`my-workshop shell [NAME]` enters the resolved sandbox: it restores the trusted
+definition when it was changed (logging
+`warning: the workshop definition of sandbox "fix-login" was changed in the sandbox; restored the trusted copy`),
+starts the workshop when it is `Stopped`, prints
+`Entering sandbox "fix-login".`, then runs `workshop shell --project <tree>`
+with the terminal's stdin/stdout/stderr attached, so the session behaves exactly
+like Workshop's own. When no sandbox resolves while on a branch:
+
+```text
+no workshop for branch "fix-login"; create it with 'my-workshop launch'
+```
+
+When the active pointer resolves instead, `shell` enters that sandbox and the
+`Entering sandbox …` line makes the fallthrough visible.
+
+### Info
+
+`my-workshop info [NAME|--all]` reports on the resolved sandbox; see
+[Checking a sandbox's status](#checking-a-sandboxs-status). `--all` prints the
+table of every sandbox of this repository, with the BRANCH column showing each
+sandbox's recorded host branch (`-` when untied):
+
+```console
+$ my-workshop info --all
+  NAME       STATUS   BRANCH      PATH
+* fix-login  Ready    fix-login   /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login
+  oauth-fix  Stopped  -           /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-oauth-fix
+```
+
+With no sandboxes at all: `No sandboxes for /home/me/src/app. Create one with
+'my-workshop launch'.` A bare `info` on a branch with no sandbox yet is a
+report, not a failure (exit status 0), because the path is derivable:
+
+```text
+No workshop for branch "fix-login".
+'my-workshop launch' creates it at /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login
+```
+
+`--all` and a `NAME` together are a usage error
+(`usage: my-workshop info [NAME|--all]`).
+
+### Remove
+
+`my-workshop remove [NAME] [--force]` deletes the resolved sandbox with the
+semantics of [`sandbox delete`](#deleting-a-sandbox): without `--force` it
+refuses while any branch tip is unfetched or the working tree is dirty; with
+`--force` it deletes regardless. The plumbing keeps `sandbox delete NAME`.
+
+## The plumbing
 
 ### Create
 
@@ -98,15 +254,31 @@ the clone lives in `trees/<project>-<name>` and the hostname is
 `fix-login`: `dev.app-fix-login.wp`. When two host directories share a
 basename, later projects get a short hash suffix in their directory names.
 
-## Fetching work from a sandbox
+## Pulling work from a sandbox
 
-`my-workshop git fetch [NAME]` brings every local branch of a sandbox into
-your repository. `NAME` defaults to the active sandbox. The first argument
-`git` selects this command family, so a workshop YAML literally named `git`
-must be written as `./git` for the deprecated bare command.
+`my-workshop changes pull [NAME]` fetches every local branch of a sandbox into
+your repository and then integrates the sandbox's main branch
+(`sandbox/NAME`) into the branch you are on. `NAME` defaults to the
+[resolved sandbox](#branches-and-sandboxes) (the current branch's sandbox, then
+the active one). The first argument `changes` selects this command family, so a
+workshop YAML literally named `changes` must be written as `./changes` for the
+deprecated bare command. `my-workshop git …` is gone: `my-workshop git fetch`
+and `my-workshop git push` fail with a pointer to `changes pull` and
+`changes push`.
+
+The command has two steps. The **fetch** is today's verified bundle transfer,
+unchanged: every sandbox branch lands under `refs/remotes/sandbox/NAME/`,
+all-or-nothing, with the base rule enforced and every commit flagged. The
+**integrate** then moves your branch, but only when the sandbox belongs to it
+(see [Integrate](#integrate) below). Reviewing before anything lands on your
+branch is `changes pull --no-integrate`. The `refs/remotes/sandbox/NAME/`
+namespace keeps its jobs — verified landing zone, audit trail, stacks, undo —
+but the common flow never types it.
+
+### The verified fetch step
 
 ```console
-$ my-workshop git fetch
+$ my-workshop changes pull
 + workshop list --project /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login --no-headers
 Bundling the branches of sandbox fix-login inside its workshop
 Fetched sandbox fix-login (base 1a2b3c4) into refs/remotes/sandbox/fix-login/:
@@ -118,15 +290,16 @@ Fetched sandbox fix-login (base 1a2b3c4) into refs/remotes/sandbox/fix-login/:
     compare with: git range-diff 7a8b9c0...0a1b2c3
     0a1b2c3 Try a different parser
   sandbox/fix-login/old-idea: no longer in the sandbox; kept at 2b3c4d5
+Integrated into fix-login: fast-forwarded to e4f5a6b (3 commits)
+undo with: git reset --hard 1a2b3c4
 ```
 
-- Branch `B` of sandbox `NAME` lands at `refs/remotes/sandbox/NAME/B`, which
-  Git shows and accepts as `sandbox/NAME/B`. Integrating the work stays a
-  normal Git operation, for example
-  `git merge sandbox/fix-login/sandbox/fix-login`. No host branch, tag,
-  `HEAD`, index, or working-tree file changes, and `FETCH_HEAD` is not
-  written. Each ref update is recorded in the reflog as
-  `my-workshop: fetch from sandbox NAME`.
+- The fetch step moves only the namespace: branch `B` of sandbox `NAME` lands
+  at `refs/remotes/sandbox/NAME/B`, which Git shows and accepts as
+  `sandbox/NAME/B`. No host branch, tag, `HEAD`, index, or working-tree file
+  changes and `FETCH_HEAD` is not written; each ref update is recorded in the
+  reflog as `my-workshop: fetch from sandbox NAME`. The integrate step is what
+  moves your branch.
 - Tags, detached commits, stashes, and other refs are not fetched.
 - A fetch is all or nothing: every branch is checked before any ref moves, and
   a failed check leaves every host ref unchanged. Unreferenced objects may
@@ -185,7 +358,7 @@ recorded, because it says nothing about the sandbox's contents. Every failure
 after that point — a failed bundle creation, an unreadable bundle, objects
 that fail verification, a branch rejected by the base rule, a ref update
 conflict — is recorded as the sandbox's last fetch outcome, which
-`my-workshop status` shows; the next successful fetch replaces it:
+`my-workshop info` shows; the next successful fetch replaces it:
 
 - The sandbox's directory is gone:
   `sandbox "NAME" has no directory at PATH; delete it with 'my-workshop sandbox delete NAME'`.
@@ -221,19 +394,80 @@ unpacks the bundle into a scratch quarantine repository, verifies the objects
 there, and only then moves refs (see
 [ADR 0002](adr/0002-verified-bundle-fetch.md)).
 
+### Integrate
+
+When the resolved sandbox's recorded branch is the branch you are on, its main
+branch integrates into your branch after the fetch. Host Git runs against your
+repository; the sandbox is never invoked.
+
+- **Fast-forward** (your tip is an ancestor of the sandbox tip): `git merge
+  --ff-only` semantics, working tree updated. The undo tip is your branch's tip
+  before the pull.
+
+  ```text
+  Integrated into fix-login: fast-forwarded to b647084 (2 commits)
+  undo with: git reset --hard de1dbfe
+  ```
+
+  `1 commit` is used in the singular.
+- **Already current** (your tip is the sandbox tip):
+  `Integrated into fix-login: already up to date` — no undo line, nothing
+  moved.
+- **Diverged** (you committed, the agent committed): the integrate refuses;
+  your branch is never merged or rebased for you. The fetch results stand; only
+  the integrate is refused:
+
+  ```text
+  your branch has commits the sandbox does not; integrate by hand (git merge sandbox/fix-login/sandbox/fix-login) or discard your commits and take the sandbox's chain with 'my-workshop changes pull --force'
+  ```
+- **`--force`** for a rewritten chain (the agent rebased): resets your branch
+  to the sandbox tip, but only when your current tip is the sandbox's recorded
+  base, one of its recorded fetched tips, or its recorded signed tip. Any other
+  tip may hold your own unpublished commits, and `--force` refuses too:
+
+  ```text
+  Integrated into fix-login: reset to b647084 with --force (was de1dbfe)
+  undo with: git reset --hard de1dbfe
+  ```
+
+  ```text
+  refusing to reset branch "fix-login": its tip de1dbfe is neither the sandbox's base, a fetched tip, nor the recorded signed tip, so resetting could discard your own commits; integrate by hand with 'git merge sandbox/fix-login/sandbox/fix-login'
+  ```
+- **Merge failure** (for example your dirty tree blocks the fast-forward):
+  Git's own error is shown, the fetch results stand, and re-running the pull
+  after committing or stashing re-attempts the integrate.
+
+The namespace is updated and your branch is left untouched — review with plain
+Git — when integrate does not apply. Each case prints one note:
+
+```text
+integrate skipped (--no-integrate); review with 'git log -p sandbox/fix-login/sandbox/fix-login'
+integrate skipped: sandbox "fix-login" belongs to branch "fix-login", not "spike"; integrate by hand with 'git merge sandbox/fix-login/sandbox/fix-login'
+integrate skipped: sandbox "oauth-fix" is not tied to a branch; integrate by hand with 'git merge sandbox/oauth-fix/sandbox/oauth-fix'
+integrate skipped: HEAD is detached; integrate by hand with 'git merge sandbox/fix-login/sandbox/fix-login'
+integrate skipped: sandbox "fix-login" has no branch "sandbox/fix-login"
+```
+
+`--force` and `--no-integrate` together are a usage error
+(`--force and --no-integrate cannot be used together`). With `--untracked`,
+`--force` instead means overwrite-existing (see
+[Transferring untracked files](#transferring-untracked-files)), and the pull
+never integrates.
+
 ## Pushing host commits to a sandbox
 
-`my-workshop git push [NAME [REF...]]` sends host refs — local branches and
+`my-workshop changes push [NAME [REF...]]` sends host refs — local branches and
 remote-tracking refs — into a sandbox as remote-tracking refs, so an agent
 that is already working there can rebase or merge onto them with normal Git.
-`NAME` defaults to the active sandbox; the first positional argument is
+`NAME` defaults to the [resolved sandbox](#branches-and-sandboxes); the first
+positional argument is
 always the sandbox, so name it when naming refs. A local branch is written as
 `main` or `refs/heads/main`, a remote-tracking ref as `origin/main` or
 `refs/remotes/origin/main`; several refs can be pushed at once, and
 duplicates are pushed once.
 
 ```console
-$ my-workshop git push
+$ my-workshop changes push
 + workshop list --project /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login --no-headers
 Bundling origin/main for sandbox fix-login
 Pushed to sandbox fix-login under refs/remotes/host/:
@@ -269,7 +503,7 @@ successful push of that ref to this sandbox:
 **The base moves.** Pushing the base ref moves the sandbox's trusted base to
 its tip whenever the tip differs from the current base — even when the host
 ref was rewritten or reset to an older commit, because the host is trusted.
-From then on `git fetch` requires every sandbox branch to contain the new
+From then on `changes pull` requires every sandbox branch to contain the new
 base, exactly as it required the original base. Branches that predate the
 move must be rebased or merged onto `host/REF` before the next fetch, so
 fetch before pushing when branches should not need a rebase. The base line is
@@ -290,11 +524,11 @@ still moves, because the host is trusted.
 Failures — in every case the recorded base and pushed refs stay as they were:
 
 - No `REF` given and the sandbox has no base ref:
-  `sandbox "NAME" has no base ref because it was not created from a branch or a remote-tracking ref; name the refs to push: my-workshop git push NAME REF...`.
+  `sandbox "NAME" has no base ref because it was not created from a branch or a remote-tracking ref; name the refs to push: my-workshop changes push NAME REF...`.
 - A named ref does not exist in your repository:
   `no branch or remote-tracking ref named "REF" in REPO`. Nothing is sent.
 - The sandbox's directory is gone, or its workshop is not `Ready`: the same
-  messages as `git fetch`. my-workshop does not start the workshop.
+  messages as `changes pull`. my-workshop does not start the workshop.
 - Git inside the workshop cannot receive the bundle, for example because the
   sandbox no longer has history that the bundle builds on, or a sandbox ref
   blocks `refs/remotes/host/REF`:
@@ -303,18 +537,18 @@ Failures — in every case the recorded base and pushed refs stay as they were:
   Git got; re-running the push after fixing the sandbox is safe.
 
 Before the transfer, the sandbox's trusted Workshop definition is restored,
-as `git fetch` does.
+as `changes pull` does.
 
 ## Transferring untracked files
 
-`my-workshop git push [NAME] --untracked [--force] [PATH...]` copies the
+`my-workshop changes push [NAME] --untracked [--force] [PATH...]` copies the
 selected untracked, non-ignored files of your checkout into the sandbox, and
-`my-workshop git fetch [NAME] --untracked [--force] [PATH...]` copies the
+`my-workshop changes pull [NAME] --untracked [--force] [PATH...]` copies the
 sandbox's untracked files into your working tree. Specs, change plans, and an
 agent's notes can then round-trip without throwaway commits:
 
 ```console
-$ my-workshop git push --untracked epics/login
+$ my-workshop changes push --untracked epics/login
 + workshop list --project /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login --no-headers
 Bundling 2 untracked files for sandbox fix-login
 Pushed untracked files to sandbox fix-login:
@@ -323,7 +557,7 @@ Pushed untracked files to sandbox fix-login:
 ```
 
 ```console
-$ my-workshop git fetch --untracked epics/login
+$ my-workshop changes pull --untracked epics/login
 + workshop list --project /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login --no-headers
 Bundling untracked files of sandbox fix-login inside its workshop
 Fetched untracked files from sandbox fix-login into /home/me/src/app:
@@ -332,7 +566,8 @@ Fetched untracked files from sandbox fix-login into /home/me/src/app:
   epics/login/SPEC.md: overwritten
 ```
 
-- `NAME` defaults to the active sandbox and must come before `--untracked`;
+- `NAME` defaults to the [resolved sandbox](#branches-and-sandboxes) and must
+  come before `--untracked`;
   every positional argument after `--untracked` is a `PATH`.
 - `PATH` is relative to the top level of the repository, whatever the current
   directory is. It is matched literally: `*` and `?` are ordinary characters.
@@ -343,9 +578,9 @@ Fetched untracked files from sandbox fix-login into /home/me/src/app:
   paths and stay untracked there. The sandbox's `HEAD`, branches, refs,
   index, and tracked files do not change, and neither do your repository's:
   no ref, `HEAD`, index entry, or object changes, and fetched files stay
-  untracked. `git fetch --untracked` does not fetch branches and does not
-  change the recorded last fetch that `my-workshop status` shows; without
-  `--untracked`, `git fetch` and `git push` behave as before.
+  untracked. `changes pull --untracked` does not fetch branches and does not
+  change the recorded last fetch that `my-workshop info` shows; without
+  `--untracked`, `changes pull` and `changes push` behave as before.
 
 Each transferred file is listed in Git's path order with one state:
 
@@ -412,8 +647,8 @@ side unless the message says otherwise:
   `PATH "X" must be relative to the top level of the repository and stay inside it`.
   This error appears before any workshop is contacted.
 - No active sandbox, an unknown `NAME`, a missing clone directory, or a
-  workshop that is not `Ready`: the same messages as `git fetch` and
-  `git push` today. my-workshop does not start the workshop.
+  workshop that is not `Ready`: the same messages as `changes pull` and
+  `changes push` today. my-workshop does not start the workshop.
 - The sandbox fails to bundle its files:
   `could not bundle untracked files in sandbox "NAME": …` with sanitized
   output.
@@ -431,9 +666,9 @@ side unless the message says otherwise:
   failed.
 
 All text that comes from the sandbox, including paths and error output, is
-printed with control characters replaced, as `git fetch` does today. Before
+printed with control characters replaced, as `changes pull` does today. Before
 every transfer, the sandbox's trusted Workshop definition is restored, as
-`git fetch` and `git push` already do.
+`changes pull` and `changes push` already do.
 
 Under the hood, the files cross the boundary as a Git bundle of a single
 commit built in a scratch repository on each side; the host verifies
@@ -443,16 +678,20 @@ itself (see
 
 ## Checking a sandbox's status
 
-`my-workshop status [NAME]` reports how one sandbox is doing: whether its
+`my-workshop info [NAME]` reports how one sandbox is doing: whether its
 workshop is running, what the agent is working on, whether work has not been
 fetched yet, whether the last fetch passed verification, and whether the
 agent changed the sandbox's Workshop definition. `NAME` defaults to the
-active sandbox; `my-workshop sandbox status [NAME]` is the same command. The
-first argument `status` selects this command, so a workshop YAML literally
-named `status` must be written as `./status` for the deprecated bare command.
+[resolved sandbox](#branches-and-sandboxes); `my-workshop info --all` lists
+every sandbox instead (see [Info](#info)). The first argument `info` selects
+this command, so a workshop YAML literally named `info` must be written as
+`./info` for the deprecated bare command. `my-workshop status` and
+`my-workshop sandbox status` are gone — a clean cutover, no alias — and fail
+with `'my-workshop status' was replaced by 'my-workshop info'` and
+`'my-workshop sandbox status' was replaced by 'my-workshop info'`.
 
 ```console
-$ my-workshop status
+$ my-workshop info
 + workshop list --project /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login --no-headers
 Sandbox fix-login (active)
   Directory:    /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login
@@ -488,7 +727,7 @@ Branch states:
 - `nothing to fetch`: every commit on the branch is already in the base, a
   previously fetched tip, or a previously pushed tip.
 - `1 commit not fetched` / `N commits not fetched`: commits that the next
-  `git fetch` would bring in.
+  `changes pull` would bring in.
 - `does not contain the base SHORT; the next fetch will reject it`: the
   branch's history was rewritten or the base was dropped. When the base was
   last moved by a push of the base ref, the line ends with
@@ -496,7 +735,7 @@ Branch states:
 
 The `HEAD`, working-tree, and branch details come from Git running inside
 the workshop, and they are advisory: a sandbox could report anything.
-`git fetch` remains the authoritative check — it verifies the transferred
+`changes pull` remains the authoritative check — it verifies the transferred
 objects and the base rule before any ref moves.
 
 When the workshop is not `Ready`, the report keeps every line that needs no
@@ -510,8 +749,9 @@ and replaces the Git lines with one line:
 For any other state the hint is omitted
 (`not available while the workshop is Off`). When Workshop cannot report a
 status, the line is `not available because Workshop could not report a status`.
-Status never starts, stops, or launches a workshop, and never falls back to
-running Git on the host.
+Info never starts, stops, or launches a workshop, and never falls back to
+running Git on the host. (Only the porcelain `launch` and `shell` manage the
+lifecycle; `info` reports.)
 
 When the workshop is `Ready` but the Git details cannot be gathered or are
 not understood (Git missing inside the workshop, unexpected output), the Git
@@ -527,24 +767,26 @@ Sandbox fix-login (active)
   Last fetch:   never
 ```
 
-Status exits 0 whenever it prints a report, including reports of a stopped,
-missing, or tampered sandbox. It fails with a message and a nonzero exit for:
+Info exits 0 whenever it prints a report, including reports of a stopped,
+missing, or tampered sandbox (and the no-sandbox-on-a-branch report above). It
+fails with a message and a nonzero exit for:
 
-- usage errors (more than one `NAME`): `usage: my-workshop status [NAME]`
-  (`usage: my-workshop sandbox status [NAME]` for the alias);
-- no `NAME` and no active sandbox, and an unknown `NAME`: the same messages
-  as `git fetch`;
+- usage errors (more than one `NAME`, or `--all` with a `NAME`):
+  `usage: my-workshop info [NAME|--all]`;
+- no `NAME` and nothing resolvable — except on a branch, which prints the
+  report above — and an unknown `NAME`: the same messages as `changes pull`;
 - running outside a Git repository or inside a sandbox clone: the same
   messages as every sandbox command;
 - a changed definition that cannot be restored:
   `the definition of sandbox "NAME" was changed in the sandbox (REASON) and could not be restored: ERROR`.
 
-Like `git fetch`, status restores a definition that differs from the trusted
+Like `changes pull`, info restores a definition that differs from the trusted
 copy before any Workshop command runs, and reports that it did.
 
 ## What is cloned
 
-`create` clones the committed content at `--from`:
+`create` — and `launch`, on its create path — clones the committed content at
+`--from` (for `launch`, the branch tip unless `--from` overrides it):
 
 - All objects and tags are copied; uncommitted and untracked files in your
   checkout are not copied.
@@ -574,7 +816,7 @@ and base precedence.
   `.workshop/` file, or several `.workshop/` files) is rejected; nothing is
   left behind.
 - A trusted copy of the generated definition is kept outside the clone.
-  `git fetch`, `git push`, `status`, and `sandbox delete` use it to restore
+  `changes pull`, `changes push`, `status`, and `sandbox delete` use it to restore
   the definition before any Workshop command runs against the sandbox; see
   [Safety rules](#safety-rules).
 
@@ -606,7 +848,7 @@ file written by an older version with `base_branch` loads as a branch base
 ref and is saved back with `base_ref`. `last_fetch` records when the last
 fetch got as far as transferring
 the sandbox's branches and whether it passed verification or failed, with its
-error; `my-workshop status` reports it.
+error; `my-workshop info` reports it.
 
 ## Safety rules
 
@@ -618,31 +860,36 @@ under the agent's control.
   A clone's Git config and hooks execute on the host; a tampered sandbox
   could run commands there. Git commands that inspect a sandbox run inside
   its workshop.
-- **Fetched commits are agent-authored.** `git fetch` verifies object
+- **Fetched commits are agent-authored.** `changes pull` verifies object
   integrity and that every branch still contains the base; it does not judge
   intent. Review the flagged commits before merging, building, or running
   them on the host. Fetching never runs anything from the sandbox on the
   host.
 - **Fetched untracked files are agent-authored too.**
-  `git fetch --untracked` verifies that the bundle is intact and applies the
+  `changes pull --untracked` verifies that the bundle is intact and applies the
   path rules, but the content is whatever the sandbox sent. Files that tools
   run automatically — `.envrc`, editor task files, build scripts — need
   review before you let anything execute them.
-- **`git push --untracked` without `PATH` sends every untracked, non-ignored
+- **`changes push --untracked` without `PATH` sends every untracked, non-ignored
   host file** to the agent, which can read all of them. Name the `PATH`s you
   mean to send, and keep secrets such as `.env` out of the selection by
   ignoring them (`git ls-files --others --exclude-standard` lists exactly
   what would be sent).
 - **Do not run `workshop launch` or `workshop refresh` in a clone after
   editing its definition** unless you have reviewed the file: you would be
-  launching agent-authored configuration on the host. `my-workshop status`
+  launching agent-authored configuration on the host. `my-workshop info`
   reports a definition changed in the sandbox and restores the trusted copy;
-  `git fetch`, `git push`, and `sandbox delete` restore it silently. Run
-  `status` first to see whether the definition was changed.
+  `launch`, `shell`, `changes pull`, `changes push`, and `sandbox delete` restore it
+  silently. Run `info` first to see whether the definition was changed.
 - **Sandboxes are not backups.** `delete --force` removes the workshop and
   the clone permanently, including commits that were never copied out.
 
 ## Deleting a sandbox
+
+`my-workshop remove [NAME] [--force]` is the porcelain spelling: it resolves
+the sandbox (the current branch's sandbox, then the active one) and deletes it
+with the semantics below. `my-workshop sandbox delete NAME` is the plumbing
+spelling and takes the name explicitly.
 
 `my-workshop sandbox delete NAME` (without `--force`) checks the sandbox from
 inside its workshop and deletes it when nothing would be lost:
@@ -653,7 +900,7 @@ inside its workshop and deletes it when nothing would be lost:
   sandbox; and
 - `git status --porcelain` inside the workshop prints nothing. That means no
   uncommitted changes and no untracked, non-ignored files — including files
-  that were transferred there with `git push --untracked` or fetched into
+  that were transferred there with `changes push --untracked` or fetched into
   the sandbox in any other way.
 
 A fresh sandbox that nobody changed can therefore be deleted without
@@ -668,7 +915,7 @@ Otherwise it refuses and changes nothing:
 Sandbox "fix-login" has work that has not been fetched:
   branch sandbox/fix-login (e4f5a6b) has commits that have not been fetched
   the working tree has uncommitted changes or untracked files
-Fetch commits with 'my-workshop git fetch fix-login', or re-run with --force to delete it anyway.
+Fetch commits with 'my-workshop changes pull fix-login', or re-run with --force to delete it anyway.
 ```
 
 With `--force`, my-workshop deletes regardless: it restores the trusted
@@ -687,7 +934,7 @@ sandbox is deleted.
 
 ## Recovery
 
-- **`status` reports `Definition: changed in the sandbox …`**: the trusted
+- **`info` reports `Definition: changed in the sandbox …`**: the trusted
   copy is back in place. Treat the agent as having tried to change its
   environment: review what it did inside the workshop, and do not run
   `workshop launch`/`refresh` on a definition you have not reviewed.
@@ -695,19 +942,19 @@ sandbox is deleted.
   error): the sandbox stays registered and active. Inspect it with
   `workshop info --project PATH`, fix the cause, and remove it with
   `my-workshop sandbox delete NAME --force`.
-- **`git fetch` rejected: a branch does not contain the base**: inspect the
+- **`changes pull` rejected: a branch does not contain the base**: inspect the
   sandbox's history from inside its workshop
   (`workshop exec --project PATH -- git -C /project log --oneline --graph --all`),
   fix the branch there or delete it, then fetch again. Nothing in your
   repository was changed.
-- **`git fetch` rejected: verification failed** (`objects from sandbox …
+- **`changes pull` rejected: verification failed** (`objects from sandbox …
   failed verification`): the sandbox produced Git objects that fail `fsck`.
   Treat the sandbox as compromised; the objects were not stored.
 - **An untracked transfer refused files**: the refusal lists every refused
   path and wrote nothing. Remove or rename the conflict, re-run with
   `--force` to overwrite files that exist with different content, or name
   `PATH`s that leave the refused files out.
-- **`git fetch --untracked` rejected: verification failed**
+- **`changes pull --untracked` rejected: verification failed**
   (`untracked files from sandbox … failed verification`): the sandbox sent
   Git objects that fail `fsck`. Treat the sandbox as compromised; nothing
   was written.
@@ -715,19 +962,19 @@ sandbox is deleted.
   workshop could not receive the files; fix the cause inside the workshop,
   then re-run. With a very large selection the argument list itself can
   overflow — narrow the `PATH`s instead.
-- **`git push` could not deliver branches** (`could not deliver branches to
+- **`changes push` could not deliver branches** (`could not deliver branches to
   sandbox …`): a ref inside the sandbox blocks `refs/remotes/host/REF`, or
   the sandbox no longer has the history the bundle builds on. Fix the
   blocking ref or the missing history inside the workshop, then re-run the
   push.
-- **`git fetch` rejected after a push** (the rejection names `host/REF`):
+- **`changes pull` rejected after a push** (the rejection names `host/REF`):
   the sandbox's branches do not include the latest push of the base ref.
   Rebase or merge them onto `host/REF` inside the workshop, or delete the
   branch, then fetch again.
-- **`git fetch` rejected: a ref update conflict**: a kept namespace ref
+- **`changes pull` rejected: a ref update conflict**: a kept namespace ref
   blocks the update. Delete it with
   `git update-ref -d refs/remotes/sandbox/NAME/BRANCH` and fetch again.
-- **`git fetch` says the workshop is not `Ready`**: start it with
+- **`changes pull` says the workshop is not `Ready`**: start it with
   `workshop start --project PATH` and retry; my-workshop does not start it.
 - **`delete --force` could not delete the directory**: files created inside
   the workshop can be owned by root on the host and block `rm -rf`. Remove
@@ -745,7 +992,7 @@ sandbox is deleted.
 
 - my-workshop fetches commits out of a sandbox into a remote-tracking
   namespace and pushes host refs into one, and untracked files in either
-  direction with `git fetch/push --untracked`. Only host branches and
+  direction with `changes pull/push --untracked`. Only host branches and
   remote-tracking refs are pushed, and `refs/remotes/host/` is never pruned;
   tags and detached commits are not fetched. Untracked transfers carry regular files only: not ignored files,
   empty directories, symbolic links, nested repositories, submodule contents,
@@ -761,6 +1008,9 @@ sandbox is deleted.
   repository orphans them.
 - Uncommitted or untracked host files are not copied into a sandbox, and
   submodules and Git LFS objects get no special handling.
-- Restarting or reprovisioning an existing sandbox is not a my-workshop
-  command; use the Workshop CLI directly, for example
-  `workshop start --project PATH`.
+- `launch` re-enters an existing sandbox (start if `Stopped`, re-run
+  provisioning) and `shell` starts a `Stopped` one, but neither restarts a
+  running workshop nor refreshes it. For that, use the Workshop CLI directly,
+  for example `workshop start --project PATH` or `workshop refresh --project
+  PATH`. A poisoned environment is reset with `remove --force` + `launch`, two
+  explicit steps.

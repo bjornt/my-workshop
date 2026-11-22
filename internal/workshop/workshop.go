@@ -44,6 +44,9 @@ type Workshop interface {
 	// Status returns the STATUS column for the project's workshop as reported by
 	// `workshop list --no-headers` (e.g. "Ready", "Stopped", "Off").
 	Status() (string, error)
+	// Shell runs `workshop shell` with the process's stdin, stdout, and
+	// stderr attached, so the terminal session behaves like Workshop's own.
+	Shell() error
 	// Start runs `workshop start`.
 	Start() error
 	// Remove runs `workshop remove`.
@@ -150,6 +153,13 @@ func Provision(ws Workshop, spec ProvisionSpec) (string, error) {
 	if err := ws.Launch(); err != nil {
 		return "", err
 	}
+	return Reprovision(ws, spec)
+}
+
+// Reprovision re-runs the copy/connect sequence against an already-launched
+// workshop and returns its hostname. It does not launch: it is how a
+// re-entered sandbox re-applies its provisioning.
+func Reprovision(ws Workshop, spec ProvisionSpec) (string, error) {
 	info, ok := ws.Info()
 	name := ""
 	if ok {
@@ -326,6 +336,17 @@ func (r *RealWorkshop) CopyTo(source, dest string) error {
 		return recvErr
 	}
 	return nil
+}
+
+// Shell runs `workshop shell` with the process's standard streams attached.
+func (r *RealWorkshop) Shell() error {
+	args := r.args("shell")
+	r.log("+ workshop " + strings.Join(args, " "))
+	c := exec.Command("workshop", args...)
+	c.Stdin = os.Stdin
+	c.Stdout = os.Stdout
+	c.Stderr = os.Stderr
+	return c.Run()
 }
 
 // Start runs `workshop start`.

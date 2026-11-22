@@ -11,18 +11,21 @@ AI coding harness inside Workshop.
 
 ## What it does
 
-**Sandboxes (the primary flow).** `my-workshop sandbox create` clones the
-current repository into an isolated sandbox, gives the clone its own
-Workshop environment, and launches and provisions that workshop. Coding
+**Sandboxes (the primary flow).** On a branch, `my-workshop launch` clones the
+repository into an isolated sandbox named after that branch, gives the clone
+its own Workshop environment, and launches and provisions that workshop;
+`my-workshop shell` enters it and `my-workshop info` reports on it. Coding
 agents work in the clone without seeing your checkout's `.git` directory,
 and your checkout — including its Workshop YAML and additions file — is
-never modified. `my-workshop git push` sends new host commits on the base
-ref into the sandbox as remote-tracking refs, and `my-workshop git fetch`
-later brings the sandbox's commits back into your repository under a
-verified remote-tracking namespace, so nothing lands before Git's object
-checks and the sandbox's history check pass. Untracked files such as specs
-and an agent's notes move in either direction with
-`my-workshop git push/fetch --untracked`. See [sandboxes](docs/sandboxes.md).
+never modified. `my-workshop changes push` sends new host commits on the base
+ref into the sandbox as remote-tracking refs, and `my-workshop changes pull`
+later brings the sandbox's commits back into your repository under a verified
+remote-tracking namespace and fast-forwards the branch you are on, so nothing
+lands before Git's object checks and the sandbox's history check pass.
+Untracked files such as specs and an agent's notes move in either direction
+with `my-workshop changes push --untracked` and
+`my-workshop changes pull --untracked`. See
+[sandboxes](docs/sandboxes.md).
 
 **Bare in-place run (deprecated).** Running `my-workshop` without a command
 still works in place and warns about its deprecation:
@@ -49,7 +52,7 @@ Workshop; it just adds no SDKs and performs no copies or connections.
   [upstream setup guide](https://ubuntu.com/workshop/docs/tutorial/part-1-get-started/).
 - [Go](https://go.dev/) 1.23 or later to build or install `my-workshop`.
   The binary does not need Go at runtime.
-- `git` 2.31 or later on the host: required for sandboxes (`git fetch` uses
+- `git` 2.31 or later on the host: required for sandboxes (`changes pull` uses
   `rev-parse --path-format` and `fetch --no-write-fetch-head`, which need
   2.31), and used for local Git hiding by the bare command. Without Git,
   launch can still proceed, but files are not hidden.
@@ -78,19 +81,23 @@ Place the resulting binary on `PATH` to use it from other projects.
 From the project directory where you would normally run `workshop launch`:
 
 ```sh
-my-workshop sandbox create
-workshop shell --project ~/.local/share/my-workshop/projects/<repo>-<hash>/trees/<repo>-sandbox-1
-my-workshop status                              # check the sandbox: workshop, unfetched work, definition
-my-workshop git push                            # send new host commits on the base ref to the sandbox
-my-workshop git push --untracked docs/specs     # copy untracked specs into the sandbox
-my-workshop git fetch                           # bring the sandbox's commits back, verified
-my-workshop git fetch --untracked               # bring the agent's untracked notes back, verified
-git merge sandbox/sandbox-1/sandbox/sandbox-1   # integrate them with normal Git
+my-workshop launch                              # create or re-enter the current branch's sandbox
+my-workshop shell                               # enter it
+my-workshop info                                # check it: workshop, unfetched work, definition
+my-workshop changes push                        # send new host commits on the base ref to the sandbox
+my-workshop changes push --untracked docs/specs # copy untracked specs into the sandbox
+my-workshop changes pull                        # bring the sandbox's commits back, verified, and fast-forward this branch
+my-workshop changes pull --untracked            # bring the agent's untracked notes back, verified
+git push origin fix-login                       # publish the integrated commits
+my-workshop remove                              # delete the branch's sandbox when done
 ```
 
-The `sandbox create` output prints the exact `workshop shell --project …`
-command to use, and `git fetch` reports what it fetched under
-`refs/remotes/sandbox/NAME/`.
+The `launch` output prints the ready lines and, when the workshop has one, the
+`ssh workshop@…` hint; `changes pull` reports what it fetched under
+`refs/remotes/sandbox/NAME/` and integrates the sandbox's main branch into
+yours. The commands derive the sandbox from the branch
+you are on (`fix-login` → `fix-login`, `feature/oauth_fix` →
+`feature-oauth-fix`); `--name NAME` unties a sandbox from the branch.
 
 To add personal tools, create `workshop.my.yaml` beside the resolved Workshop
 YAML, or use `~/.config/my-workshop/my.yaml` for your cross-project configuration.
@@ -99,9 +106,9 @@ Start with the [configuration reference](docs/configuration.md) and adapt the
 source directories, and host-service access before using its copy/connect steps.
 
 ```sh
-my-workshop sandbox create --base ubuntu@24.04  # base for a generated definition only
-my-workshop sandbox --help
-my-workshop --help                              # deprecated bare command
+my-workshop launch --base ubuntu@24.04  # base for a generated definition only
+my-workshop sandbox --help              # the explicit-name plumbing
+my-workshop --help                      # deprecated bare command
 ```
 
 See [usage and recovery](docs/usage.md) for the bare command's path selection,
@@ -113,11 +120,11 @@ Workshop and does not change the working directory.
 ## Important limits
 
 - **The bare command is deprecated.** It still works in place, but new setups
-  should use `my-workshop sandbox create`.
+  should use `my-workshop launch`.
 - **Sandboxes do not copy uncommitted work.** A sandbox clones committed
   content at `--from`; uncommitted and untracked files in your checkout stay
   behind, except for the files you transfer explicitly with
-  `my-workshop git push --untracked [PATH...]`. Sandboxes are also not
+  `my-workshop changes push --untracked [PATH...]`. Sandboxes are also not
   backups: `sandbox delete` refuses while commits are unfetched or the
   working tree is dirty, and a `--force` deletion is permanent.
 - Git hiding is best effort, not a guarantee against commits. It does not

@@ -30,10 +30,11 @@ my-workshop .workshop/dev.yaml
 Auto-detection considers every `.yaml` and `.yml` file in `.workshop/`, including
 the additions file, so this layout otherwise produces multiple candidates.
 
-For `my-workshop sandbox create`, the selected YAML is the **sandbox's
-definition**, and lookup happens on the host side: beside the definition's
-path in the **host repository**, then the global file. A `workshop.my.yaml`
-inside the clone is never read; see [sandboxes](sandboxes.md).
+For `my-workshop sandbox create` (and `my-workshop launch`), the selected YAML
+is the **sandbox's definition**, and lookup happens on the host side: beside
+the definition's path in the **host repository**, then the global file. A
+`workshop.my.yaml` inside the clone is never read; see
+[sandboxes](sandboxes.md).
 
 A candidate is selected when its filesystem stat succeeds. A stat failure
 causes lookup to try the next location. If reading the selected candidate

@@ -128,7 +128,7 @@ func TestCreateLeavesHostUntouched(t *testing.T) {
 	}
 
 	before := hostSnapshot(t, ".")
-	if err := p.Create(CreateOptions{Name: "fix"}, fake, noopLogger); err != nil {
+	if _, err := p.Create(CreateOptions{Name: "fix"}, fake, noopLogger); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	after := hostSnapshot(t, ".")
@@ -140,7 +140,7 @@ func TestCreateLeavesHostUntouched(t *testing.T) {
 
 func TestCloneIsIndependent(t *testing.T) {
 	p, fake := newProject(t, true)
-	if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+	if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	tree := p.TreeDir("one")
@@ -186,7 +186,7 @@ func TestCreatePreparesAndHidesDefinition(t *testing.T) {
 	if err := os.WriteFile("workshop.my.yaml", []byte(extraAdditions), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+	if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	tree := p.TreeDir("one")
@@ -231,7 +231,7 @@ func TestCreateIgnoresAdditionsInsideClone(t *testing.T) {
 	gitenv.RunGit(t, ".", "commit", "-m", "remove evil additions")
 
 	log, logs := capture()
-	if err := p.Create(CreateOptions{Name: "one", From: "HEAD~1"}, fake, log); err != nil {
+	if _, err := p.Create(CreateOptions{Name: "one", From: "HEAD~1"}, fake, log); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	tree := p.TreeDir("one")
@@ -254,7 +254,7 @@ func TestCreateIgnoresAdditionsInsideClone(t *testing.T) {
 func TestCreateGeneratesDefinition(t *testing.T) {
 	p, fake := newProject(t, false)
 	gitenv.CommitFile(t, ".", "README.md", "hi\n") // HEAD must resolve; no definition committed
-	if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+	if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(p.TreeDir("one"), "workshop.yaml"))
@@ -265,7 +265,7 @@ func TestCreateGeneratesDefinition(t *testing.T) {
 		t.Fatalf("generated definition = %q", data)
 	}
 
-	if err := p.Create(CreateOptions{Name: "two", Base: "alpine@3.20"}, fake, noopLogger); err != nil {
+	if _, err := p.Create(CreateOptions{Name: "two", Base: "alpine@3.20"}, fake, noopLogger); err != nil {
 		t.Fatalf("Create with base: %v", err)
 	}
 	data, err = os.ReadFile(filepath.Join(p.TreeDir("two"), "workshop.yaml"))
@@ -302,7 +302,7 @@ func TestCreateUsesWorkshopSubdirDefinition(t *testing.T) {
 	}
 	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
 
-	if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+	if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	tree := p.TreeDir("one")
@@ -333,7 +333,7 @@ func TestCreateRejectsMultipleDefinitions(t *testing.T) {
 	}
 	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
 
-	err = p.Create(CreateOptions{Name: "one"}, fake, noopLogger)
+	_, err = p.Create(CreateOptions{Name: "one"}, fake, noopLogger)
 	if err == nil {
 		t.Fatal("expected error for multiple definitions")
 	}
@@ -358,7 +358,7 @@ func TestCreateTargetsClone(t *testing.T) {
 	}
 	home := os.Getenv("HOME")
 
-	if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+	if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	tree := p.TreeDir("one")
@@ -384,7 +384,7 @@ func TestCreateLaunchFailureKeepsSandbox(t *testing.T) {
 	p, _ := newProject(t, true)
 	fake := fakeworkshop.New(fakeworkshop.WithLaunchError(errors.New("boom")))
 
-	err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger)
+	_, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger)
 	if err == nil {
 		t.Fatal("expected the create to fail")
 	}
@@ -413,7 +413,7 @@ func TestCreateFrom(t *testing.T) {
 		gitenv.CommitFile(t, ".", "README.md", "hi\n")
 		firstCommit := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "HEAD~1"))
 
-		if err := p.Create(CreateOptions{Name: "one", From: "HEAD~1"}, fake, noopLogger); err != nil {
+		if _, err := p.Create(CreateOptions{Name: "one", From: "HEAD~1"}, fake, noopLogger); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 		treeHead := strings.TrimSpace(gitenv.RunGit(t, p.TreeDir("one"), "rev-parse", "HEAD"))
@@ -431,7 +431,7 @@ func TestCreateFrom(t *testing.T) {
 
 	t.Run("unresolvable ref creates nothing", func(t *testing.T) {
 		p, fake := newProject(t, true)
-		err := p.Create(CreateOptions{Name: "one", From: "nope"}, fake, noopLogger)
+		_, err := p.Create(CreateOptions{Name: "one", From: "nope"}, fake, noopLogger)
 		if err == nil || !strings.Contains(err.Error(), "nope") {
 			t.Fatalf("error should mention the ref, got: %v", err)
 		}
@@ -460,10 +460,10 @@ func TestValidName(t *testing.T) {
 func TestCreateNames(t *testing.T) {
 	p, fake := newProject(t, true)
 
-	if err := p.Create(CreateOptions{}, fake, noopLogger); err != nil {
+	if _, err := p.Create(CreateOptions{}, fake, noopLogger); err != nil {
 		t.Fatalf("first auto Create: %v", err)
 	}
-	if err := p.Create(CreateOptions{}, fake, noopLogger); err != nil {
+	if _, err := p.Create(CreateOptions{}, fake, noopLogger); err != nil {
 		t.Fatalf("second auto Create: %v", err)
 	}
 	for _, name := range []string{"sandbox-1", "sandbox-2"} {
@@ -471,7 +471,7 @@ func TestCreateNames(t *testing.T) {
 		mustExist(t, p.stateDir(name))
 	}
 
-	err := p.Create(CreateOptions{Name: "sandbox-1"}, fake, noopLogger)
+	_, err := p.Create(CreateOptions{Name: "sandbox-1"}, fake, noopLogger)
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("duplicate name should fail with 'already exists', got: %v", err)
 	}
@@ -479,7 +479,7 @@ func TestCreateNames(t *testing.T) {
 
 func TestOpenProjectRefusesInsideClone(t *testing.T) {
 	p, fake := newProject(t, true)
-	if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+	if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	tree := p.TreeDir("one")
@@ -544,7 +544,7 @@ func TestDataRootXGDFallback(t *testing.T) {
 func TestListAndSwitch(t *testing.T) {
 	p, fake := newProject(t, true)
 	for _, name := range []string{"one", "two", "three"} {
-		if err := p.Create(CreateOptions{Name: name}, fake, noopLogger); err != nil {
+		if _, err := p.Create(CreateOptions{Name: name}, fake, noopLogger); err != nil {
 			t.Fatalf("Create %s: %v", name, err)
 		}
 	}
@@ -597,10 +597,49 @@ func TestListAndSwitch(t *testing.T) {
 	}
 }
 
+func TestStateSignedTipRoundTrip(t *testing.T) {
+	p, fake := newProject(t, true)
+	if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	statePath := filepath.Join(p.stateDir("one"), "state.json")
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read state: %v", err)
+	}
+	if strings.Contains(string(raw), "signed_tip") {
+		t.Fatalf("an empty SignedTip should be omitted, got:\n%s", raw)
+	}
+
+	st, err := p.load("one")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	st.SignedTip = "0123456789abcdef0123456789abcdef01234567"
+	if err := p.save(st); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	raw, err = os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read state: %v", err)
+	}
+	if !strings.Contains(string(raw), `"signed_tip": "0123456789abcdef0123456789abcdef01234567"`) {
+		t.Fatalf("state should record signed_tip, got:\n%s", raw)
+	}
+	reloaded, err := p.load("one")
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if reloaded.SignedTip != st.SignedTip {
+		t.Fatalf("SignedTip = %q, want %q", reloaded.SignedTip, st.SignedTip)
+	}
+}
+
 func TestDelete(t *testing.T) {
 	t.Run("without force refuses unfetched work", func(t *testing.T) {
 		p, fake := newProject(t, true)
-		if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+		if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 		tree := p.TreeDir("one")
@@ -608,7 +647,7 @@ func TestDelete(t *testing.T) {
 
 		err := p.Delete("one", false, fake, noopLogger)
 		if err == nil || !strings.Contains(err.Error(), "has commits that have not been fetched") ||
-			!strings.Contains(err.Error(), "my-workshop git fetch one") || !strings.Contains(err.Error(), "--force") {
+			!strings.Contains(err.Error(), "my-workshop changes pull one") || !strings.Contains(err.Error(), "--force") {
 			t.Fatalf("refusal should name the unfetched work and --force, got: %v", err)
 		}
 		mustExist(t, tree)
@@ -620,7 +659,7 @@ func TestDelete(t *testing.T) {
 
 	t.Run("without force deletes an untouched sandbox", func(t *testing.T) {
 		p, fake := newProject(t, true)
-		if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+		if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 		tree := p.TreeDir("one")
@@ -672,7 +711,7 @@ func TestDelete(t *testing.T) {
 
 	t.Run("without force refuses a stopped workshop", func(t *testing.T) {
 		p, fake := newProject(t, true)
-		if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+		if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 		tree := p.TreeDir("one")
@@ -690,7 +729,7 @@ func TestDelete(t *testing.T) {
 
 	t.Run("without force accepts an already-gone tree", func(t *testing.T) {
 		p, fake := newProject(t, true)
-		if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+		if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 		tree := p.TreeDir("one")
@@ -709,7 +748,7 @@ func TestDelete(t *testing.T) {
 
 	t.Run("with force starts a stopped workshop first", func(t *testing.T) {
 		p, fake := newProject(t, true)
-		if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+		if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 		tree := p.TreeDir("one")
@@ -737,7 +776,7 @@ func TestDelete(t *testing.T) {
 	t.Run("with force skips remove for an Off workshop", func(t *testing.T) {
 		p, _ := newProject(t, true)
 		fake := fakeworkshop.New(fakeworkshop.WithLaunchError(errors.New("boom")))
-		if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err == nil {
+		if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err == nil {
 			t.Fatal("expected the create to fail")
 		}
 		tree := p.TreeDir("one")
@@ -755,7 +794,7 @@ func TestDelete(t *testing.T) {
 
 	t.Run("with force survives a sabotaged definition", func(t *testing.T) {
 		p, fake := newProject(t, true)
-		if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+		if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 		tree := p.TreeDir("one")
@@ -780,7 +819,7 @@ func TestDelete(t *testing.T) {
 
 	t.Run("with force never writes through a planted symlink", func(t *testing.T) {
 		p, fake := newProject(t, true)
-		if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+		if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 		tree := p.TreeDir("one")
@@ -809,7 +848,7 @@ func TestDelete(t *testing.T) {
 
 	t.Run("with force accepts an already-gone tree", func(t *testing.T) {
 		p, fake := newProject(t, true)
-		if err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+		if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 		tree := p.TreeDir("one")
@@ -870,5 +909,47 @@ func TestStateMigrationBaseBranch(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"base_ref": "main"`) {
 		t.Fatalf("saved state.json should record base_ref main:\n%s", data)
+	}
+}
+
+func TestCreateRecordsHostBranchAndReturnsCreated(t *testing.T) {
+	p, fake := newProject(t, true)
+	head := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "HEAD"))
+
+	created, err := p.Create(CreateOptions{Name: "one", HostBranch: "fix-login"}, fake, noopLogger)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if created.Name != "one" || created.Base != head || created.Host != "dev.box.wp" {
+		t.Fatalf("Created = %+v, want {Name:one Base:%s Host:dev.box.wp}", created, head)
+	}
+
+	st, err := p.load("one")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if st.HostBranch != "fix-login" {
+		t.Errorf("HostBranch = %q, want fix-login", st.HostBranch)
+	}
+	data, err := os.ReadFile(filepath.Join(p.stateDir("one"), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"host_branch": "fix-login"`) {
+		t.Fatalf("state.json should record host_branch, got:\n%s", data)
+	}
+}
+
+func TestCreateOmitsHostBranchWhenUnset(t *testing.T) {
+	p, fake := newProject(t, true)
+	if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(p.stateDir("one"), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "host_branch") {
+		t.Fatalf("state.json should omit an empty host_branch, got:\n%s", data)
 	}
 }

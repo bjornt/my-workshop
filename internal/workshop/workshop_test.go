@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -497,6 +498,88 @@ func TestRealWorkshop_ExecError(t *testing.T) {
 	_, err := real.Exec("anything")
 	if err == nil {
 		t.Fatal("expected Exec error")
+	}
+}
+
+func TestRealWorkshop_Shell(t *testing.T) {
+	installFakeWorkshop(t, "case \"$1\" in\n  shell) printf 'shell-ran\\n'; exit 0 ;;\nesac\nexit 1")
+
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+
+	var logs []string
+	real := workshop.NewRealWorkshop(func(s string) { logs = append(logs, s) })
+	shellErr := real.Shell()
+
+	w.Close()
+	os.Stdout = old
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if shellErr != nil {
+		t.Fatalf("Shell: %v", shellErr)
+	}
+	if len(logs) != 1 || logs[0] != "+ workshop shell" {
+		t.Errorf("logs = %v, want [+ workshop shell]", logs)
+	}
+	if string(out) != "shell-ran\n" {
+		t.Errorf("Shell stdout = %q, want the fake's output", out)
+	}
+}
+
+func TestRealWorkshop_ShellProject(t *testing.T) {
+	installFakeWorkshop(t, "case \"$1\" in\n  shell) printf 'p\\n'; exit 0 ;;\nesac\nexit 1")
+
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+
+	var logs []string
+	real := workshop.NewRealWorkshop(func(s string) { logs = append(logs, s) })
+	shellErr := real.ForProject("/tmp/x").Shell()
+
+	w.Close()
+	os.Stdout = old
+	if _, err := io.ReadAll(r); err != nil {
+		t.Fatal(err)
+	}
+
+	if shellErr != nil {
+		t.Fatalf("Shell: %v", shellErr)
+	}
+	if want := "+ workshop shell --project /tmp/x"; len(logs) != 1 || logs[0] != want {
+		t.Errorf("logs = %v, want [%s]", logs, want)
+	}
+}
+
+func TestRealWorkshop_ShellError(t *testing.T) {
+	installFakeWorkshop(t, "case \"$1\" in\n  shell) exit 3 ;;\nesac\nexit 0")
+
+	real := workshop.NewRealWorkshop(func(string) {})
+	if err := real.Shell(); err == nil {
+		t.Fatal("expected Shell error")
+	}
+}
+
+// TestReprovisionSkipsLaunch checks that Reprovision re-runs the copy/connect
+// sequence without launching.
+func TestReprovisionSkipsLaunch(t *testing.T) {
+	fake := fakeworkshop.New()
+	_, err := workshop.Reprovision(fake, defaultProvision)
+	if err != nil {
+		t.Fatalf("Reprovision: %v", err)
+	}
+	if slices.Contains(fake.Ops(), "launch") {
+		t.Fatalf("Reprovision must not launch, ops = %v", fake.Ops())
 	}
 }
 

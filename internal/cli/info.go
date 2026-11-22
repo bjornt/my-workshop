@@ -13,26 +13,52 @@ import (
 	"github.com/bjornt/my-workshop/internal/yamlconfig"
 )
 
-// runStatus implements `my-workshop status` and `my-workshop sandbox status`;
-// prog is the command name used in usage messages.
-func runStatus(argv []string, ws workshop.Workshop, log yamlconfig.Logger, prog string) error {
-	fs := flag.NewFlagSet(prog, flag.ContinueOnError)
-	fs.Usage = func() { fmt.Fprintf(fs.Output(), "usage: %s [NAME]\n", fs.Name()) }
+// shortSHA abbreviates a full commit SHA for display.
+func shortSHA(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
+}
+
+// runInfo implements `my-workshop info [NAME|--all]`: the status report for
+// one sandbox, or the table of every sandbox of this repository.
+func runInfo(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
+	fs := flag.NewFlagSet("my-workshop info", flag.ContinueOnError)
+	fs.Usage = func() { fmt.Fprintf(fs.Output(), "usage: my-workshop info [NAME|--all]\n") }
+	all := fs.Bool("all", false, "List every sandbox of this repository")
 	if err := parseSandboxFlags(fs, argv); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil // the usage was printed to stdout, as the bare parser does
 		}
 		return err
 	}
-	if fs.NArg() > 1 {
-		return fmt.Errorf("usage: %s [NAME]", prog)
+	if fs.NArg() > 1 || (*all && fs.NArg() == 1) {
+		return errors.New("usage: my-workshop info [NAME|--all]")
 	}
 
 	p, err := sandbox.OpenProject(".")
 	if err != nil {
 		return err
 	}
-	r, err := p.Status(fs.Arg(0), ws)
+	if *all {
+		return runInfoAll(p, ws, log)
+	}
+
+	name, err := p.ResolveName(fs.Arg(0))
+	if err != nil {
+		// A branch with no sandbox yet is a report, not a failure: print
+		// where a workshop would live and exit successfully.
+		if fs.Arg(0) == "" {
+			if branch := sandbox.CurrentBranch(p.Repo); branch != "" {
+				log(fmt.Sprintf("No workshop for branch %q.", branch))
+				log(fmt.Sprintf("'my-workshop launch' creates it at %s", p.TreeDir(sandbox.BranchSandboxName(branch))))
+				return nil
+			}
+		}
+		return err
+	}
+	r, err := p.Status(name, ws)
 	if err != nil {
 		return err
 	}
@@ -42,17 +68,46 @@ func runStatus(argv []string, ws workshop.Workshop, log yamlconfig.Logger, prog 
 	return nil
 }
 
-// formatStatus renders a StatusReport as the lines the status command
-// prints, in the layout documented in docs/sandboxes.md.
+// runInfoAll prints the table of every sandbox of the project; the BRANCH
+// column shows each sandbox's recorded host branch ("-" when untied).
+func runInfoAll(p *sandbox.Project, ws workshop.Workshop, log yamlconfig.Logger) error {
+	entries, err := p.List(ws)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		log(fmt.Sprintf("No sandboxes for %s. Create one with 'my-workshop launch'.", p.Repo))
+		return nil
+	}
+
+	var out strings.Builder
+	tw := tabwriter.NewWriter(&out, 0, 8, 2, ' ', 0)
+	fmt.Fprintln(tw, "  NAME\tSTATUS\tBRANCH\tPATH")
+	for _, e := range entries {
+		marker := "  "
+		if e.Active {
+			marker = "* "
+		}
+		branch := e.HostBranch
+		if branch == "" {
+			branch = "-"
+		}
+		fmt.Fprintf(tw, "%s%s\t%s\t%s\t%s\n", marker, e.Name, e.Status, branch, e.Path)
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n") {
+		log(line)
+	}
+	return nil
+}
+
+// formatStatus renders a StatusReport as the lines the info command prints,
+// in the layout documented in docs/sandboxes.md.
 func formatStatus(r sandbox.StatusReport) []string {
 	field := func(label, value string) string {
 		return fmt.Sprintf("  %-13s %s", label, value)
-	}
-	short := func(sha string) string {
-		if len(sha) > 7 {
-			return sha[:7]
-		}
-		return sha
 	}
 	spacey := func(s string) string { return strings.ReplaceAll(s, "\n", " ") }
 
@@ -85,7 +140,7 @@ func formatStatus(r sandbox.StatusReport) []string {
 		lines = append(lines, field("Definition:", def))
 	}
 
-	base := short(r.Base)
+	base := shortSHA(r.Base)
 	switch {
 	case r.BaseRef == "":
 		base += " (no base ref)"
@@ -132,11 +187,11 @@ func formatStatus(r sandbox.StatusReport) []string {
 	head := "unknown"
 	switch {
 	case r.Git.HeadBranch != "" && r.Git.HeadCommit != "":
-		head = r.Git.HeadBranch + " at " + short(r.Git.HeadCommit)
+		head = r.Git.HeadBranch + " at " + shortSHA(r.Git.HeadCommit)
 	case r.Git.HeadBranch != "":
 		head = r.Git.HeadBranch + " (no commits yet)"
 	case r.Git.HeadCommit != "":
-		head = "detached at " + short(r.Git.HeadCommit)
+		head = "detached at " + shortSHA(r.Git.HeadCommit)
 	}
 	lines = append(lines, field("HEAD:", head))
 
@@ -168,7 +223,7 @@ func formatStatus(r sandbox.StatusReport) []string {
 		var state string
 		switch {
 		case !b.ContainsBase:
-			state = "does not contain the base " + short(r.Base) + "; the next fetch will reject it"
+			state = "does not contain the base " + shortSHA(r.Base) + "; the next fetch will reject it"
 			if r.BaseFromPush {
 				state += " (rebase or merge it onto host/" + r.BaseRef + ")"
 			}
@@ -179,7 +234,7 @@ func formatStatus(r sandbox.StatusReport) []string {
 		default:
 			state = fmt.Sprintf("%d commits not fetched", b.Unfetched)
 		}
-		fmt.Fprintf(tw, "    %s\t%s\t%s\n", b.Name, short(b.Tip), state)
+		fmt.Fprintf(tw, "    %s\t%s\t%s\n", b.Name, shortSHA(b.Tip), state)
 	}
 	if err := tw.Flush(); err != nil {
 		return append(lines, field("Branches:", "unavailable: "+err.Error()))

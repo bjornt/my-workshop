@@ -9,7 +9,7 @@ current limitations.
 
 | Page | Purpose |
 | --- | --- |
-| [Sandboxes](sandboxes.md) | How to create, list, inspect, switch, push to, fetch from, transfer untracked files with, and delete isolated sandboxes, and how to recover from their failures. |
+| [Sandboxes](sandboxes.md) | How to launch, enter, inspect, and remove the current branch's sandbox; how to create, list, switch, push to and pull from, transfer untracked files with, and delete sandboxes explicitly; and how to recover from their failures. |
 | [Usage and recovery](usage.md) | How to run the bare CLI, select a YAML file, understand provisioning, and manage local Git hiding. |
 | [Configuration reference](configuration.md) | Additions lookup, supported syntax and fields, base selection, and additive YAML editing. |
 
@@ -49,3 +49,13 @@ ADR format. The recorded ADRs are listed there:
 [ADR 0003: Host commits reach a sandbox as bundles and move its base](adr/0003-host-commits-pushed-as-bundles.md),
 and
 [ADR 0004: Untracked files cross the boundary as single-commit bundles](adr/0004-untracked-files-as-single-commit-bundles.md).
+
+[ADR 0005: Per-branch sandboxes with branch-derived default
+resolution](adr/0005-per-branch-sandboxes.md) records the per-branch
+porcelain (`launch`, `shell`, `info`, `remove`), the branch↔sandbox mapping,
+and the default-resolution order.
+
+[ADR 0006: `changes pull` integrates fast-forward-only, with a guarded
+reset](adr/0006-changes-pull-integrate.md) records the integrate step of the
+`changes` transfer family, the fast-forward-only rule, and the exact guard set
+of the `--force` reset.

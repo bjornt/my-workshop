@@ -21,6 +21,16 @@ type CreateOptions struct {
 	Name string // optional; the lowest free sandbox-N is chosen when empty
 	From string // optional; HEAD when empty
 	Base string // optional; overrides the additions base for a generated definition
+	// HostBranch is the host branch the sandbox belongs to, recorded in its
+	// state; "" for a sandbox that is not tied to a branch.
+	HostBranch string
+}
+
+// Created describes a sandbox that Create made.
+type Created struct {
+	Name string
+	Base string // the commit the sandbox was created from
+	Host string // the workshop's hostname; "" when there is none
 }
 
 // shortSHA abbreviates a full commit SHA for display.
@@ -31,27 +41,44 @@ func shortSHA(commit string) string {
 	return commit
 }
 
+// hostAdditions loads the additions configuration that applies to the host
+// definition at rel (a slash-separated path relative to the repository top
+// level), logging which file it found. Additions are read only from the host
+// side: beside the definition's location in the host repository, or the
+// global file. An additions file inside the clone is never read.
+func (p *Project) hostAdditions(rel string, log Logger) additions.Config {
+	hostDef := filepath.Join(p.Repo, filepath.FromSlash(rel))
+	addPath := additions.FindAdditions(hostDef)
+	if addPath != "" {
+		log("Using additions config: " + addPath)
+	} else {
+		log("No additions config found; running as noop.")
+	}
+	cfg, _ := additions.LoadAdditions(hostDef)
+	return cfg
+}
+
 // Create clones the host repository at opts.From into a new sandbox, prepares
 // and hides its Workshop definition from Git, keeps a trusted copy of it,
 // launches and provisions the sandbox's workshop, and makes the sandbox
-// active.
-func (p *Project) Create(opts CreateOptions, ws workshop.Workshop, log Logger) error {
+// active. It returns what the caller needs to print its own "ready" lines.
+func (p *Project) Create(opts CreateOptions, ws workshop.Workshop, log Logger) (Created, error) {
 	name := opts.Name
 	if name == "" {
 		chosen, err := p.nextName()
 		if err != nil {
-			return err
+			return Created{}, err
 		}
 		name = chosen
 	} else if err := ValidName(name); err != nil {
-		return err
+		return Created{}, err
 	}
 
 	stateDir := p.stateDir(name)
 	tree := p.TreeDir(name)
 	for _, path := range []string{stateDir, tree} {
 		if _, err := os.Lstat(path); err == nil {
-			return fmt.Errorf("sandbox %q already exists", name)
+			return Created{}, fmt.Errorf("sandbox %q already exists", name)
 		}
 	}
 
@@ -61,11 +88,11 @@ func (p *Project) Create(opts CreateOptions, ws workshop.Workshop, log Logger) e
 	}
 	commit, err := resolveCommit(p.Repo, from)
 	if err != nil {
-		return err
+		return Created{}, err
 	}
 
 	if err := os.MkdirAll(filepath.Join(p.Dir, "trees"), 0o700); err != nil {
-		return err
+		return Created{}, err
 	}
 
 	registered := false
@@ -78,34 +105,24 @@ func (p *Project) Create(opts CreateOptions, ws workshop.Workshop, log Logger) e
 
 	log(fmt.Sprintf("Cloning %s at %s into %s", p.Repo, shortSHA(commit), tree))
 	if err := cloneInto(p.Repo, commit, tree, "sandbox/"+name); err != nil {
-		return err
+		return Created{}, err
 	}
 
 	defs, err := yamlconfig.FindDefinitions(tree)
 	if err != nil {
-		return err
+		return Created{}, err
 	}
 	var rel string
 	switch {
 	case len(defs) > 1:
-		return fmt.Errorf("sandbox projects with multiple workshop definitions are not supported: %s", strings.Join(defs, ", "))
+		return Created{}, fmt.Errorf("sandbox projects with multiple workshop definitions are not supported: %s", strings.Join(defs, ", "))
 	case len(defs) == 1:
 		rel = defs[0]
 	default:
 		rel = "workshop.yaml"
 	}
 
-	// Additions are read only from the host side: beside the definition's
-	// location in the host repository, or the global file. A additions file
-	// inside the clone is never read.
-	hostDef := filepath.Join(p.Repo, filepath.FromSlash(rel))
-	addPath := additions.FindAdditions(hostDef)
-	if addPath != "" {
-		log("Using additions config: " + addPath)
-	} else {
-		log("No additions config found; running as noop.")
-	}
-	cfg, _ := additions.LoadAdditions(hostDef)
+	cfg := p.hostAdditions(rel, log)
 
 	base := opts.Base
 	if base == "" {
@@ -116,61 +133,59 @@ func (p *Project) Create(opts CreateOptions, ws workshop.Workshop, log Logger) e
 	}
 
 	if err := yamlconfig.EnsureYAML(filepath.Join(tree, filepath.FromSlash(rel)), base, cfg.SDKs, yamlconfig.Logger(log)); err != nil {
-		return err
+		return Created{}, err
 	}
 
 	if err := worktree.HideIn(tree, rel); err != nil {
-		return err
+		return Created{}, err
 	}
 	if err := worktree.HideIn(tree, ".workshop.lock"); err != nil {
-		return err
+		return Created{}, err
 	}
 
 	defData, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(rel)))
 	if err != nil {
-		return err
+		return Created{}, err
 	}
 	if err := p.writeFileAtomic(p.trustedDefinition(name), defData); err != nil {
-		return err
+		return Created{}, err
 	}
 	if err := p.save(State{
 		Name:       name,
 		Branch:     "sandbox/" + name,
+		HostBranch: opts.HostBranch,
 		Base:       commit,
 		BaseRef:    baseRefOf(p.Repo, from),
 		Definition: rel,
 		Created:    time.Now().UTC(),
 	}); err != nil {
-		return err
+		return Created{}, err
 	}
 	if err := p.setActive(name); err != nil {
-		return err
+		return Created{}, err
 	}
 	registered = true
 
 	host, err := workshop.Provision(ws.ForProject(tree), cfg.Provision)
 	if err != nil {
-		return fmt.Errorf("sandbox %q was created at %s, but its workshop could not be set up: %w\n"+
+		return Created{}, fmt.Errorf("sandbox %q was created at %s, but its workshop could not be set up: %w\n"+
 			"Inspect it with 'workshop info --project %s', or remove it with 'my-workshop sandbox delete %s --force'.",
 			name, tree, err, tree, name)
 	}
-
-	log(fmt.Sprintf("Sandbox %s is ready on branch sandbox/%s (base %s) and is now the active sandbox.", name, name, shortSHA(commit)))
-	hint := "To connect, use 'workshop shell --project " + tree + "'"
-	if host != "" {
-		hint += " or 'ssh workshop@" + host + "'"
-	}
-	log(hint)
-	return nil
+	return Created{Name: name, Base: commit, Host: host}, nil
 }
 
 // Entry is one sandbox in a List.
 type Entry struct {
-	Name   string
+	Name string
+	// Status is the workshop status, or "Missing"/"Unknown".
 	Status string
+	// Branch is the in-sandbox branch (sandbox/<name>), for 'sandbox list'.
 	Branch string
-	Path   string
-	Active bool
+	// HostBranch is the host branch the sandbox is tied to; "" when untied.
+	HostBranch string
+	Path       string
+	Active     bool
 }
 
 // List returns the repository's sandboxes sorted by name. A sandbox whose
@@ -201,11 +216,12 @@ func (p *Project) List(ws workshop.Workshop) ([]Entry, error) {
 			}
 		}
 		entries = append(entries, Entry{
-			Name:   name,
-			Status: status,
-			Branch: st.Branch,
-			Path:   path,
-			Active: name == active,
+			Name:       name,
+			Status:     status,
+			Branch:     st.Branch,
+			HostBranch: st.HostBranch,
+			Path:       path,
+			Active:     name == active,
 		})
 	}
 	return entries, nil

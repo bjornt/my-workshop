@@ -41,12 +41,12 @@ can edit and hide configuration, launch Workshop, and provision host data.
 | Package | Responsibility |
 | --- | --- |
 | [`cmd/my-workshop`](../cmd/my-workshop/main.go) | Thin entrypoint: supplies the logger and real backend selection, prints errors to stderr, and exits nonzero on failure. |
-| [`internal/cli`](../internal/cli/cli.go) | Parses flags and orchestrates YAML discovery, additions loading, revert or setup, Git hiding, and provisioning for the bare command; parses and dispatches the `sandbox` subcommands ([`sandbox.go`](../internal/cli/sandbox.go)), the `status` command (`status.go`), and the `git fetch` and `git push` commands, including `--untracked`, ([`git.go`](../internal/cli/git.go)). |
+| [`internal/cli`](../internal/cli/cli.go) | Parses flags and orchestrates YAML discovery, additions loading, revert or setup, Git hiding, and provisioning for the bare command; parses and dispatches the porcelain `launch`, `shell`, `info`, and `remove` ([`launch.go`](../internal/cli/launch.go), [`shell.go`](../internal/cli/shell.go), [`info.go`](../internal/cli/info.go), [`remove.go`](../internal/cli/remove.go)), the `sandbox` subcommands ([`sandbox.go`](../internal/cli/sandbox.go)), and the `changes pull` and `changes push` commands, including `--untracked` ([`changes.go`](../internal/cli/changes.go)). |
 | [`internal/additions`](../internal/additions/additions.go) | Discovers, reads, and parses the optional additions file into SDK and provisioning specifications. |
 | [`internal/yamlconfig`](../internal/yamlconfig/yamlconfig.go) | Discovers the Workshop YAML and performs line-oriented rendering and additive editing. No subprocess calls. |
 | [`internal/worktree`](../internal/worktree/worktree.go) | Uses the real Git binary for tracked-file flags and local excludes, with best-effort behavior when Git is unavailable. |
-| [`internal/workshop`](../internal/workshop/workshop.go) | Defines the external-tool interface, provisioning orchestration, info parsers, and the `os/exec` backend for Workshop and tar. |
-| [`internal/sandbox`](../internal/sandbox/) | The sandbox registry (XDG data layout, per-sandbox state, active pointer, trusted definition copies), host-side Git for resolving and cloning, the create/list/switch/delete orchestration, the verified bundle fetch (`fetch.go`) with the delete-time unfetched-work check, the push (`push.go`), which creates the bundle in the host repository and has Git inside the workshop receive it, the untracked-file transfer (`untracked.go`), which moves single-commit bundles in both directions, with the host verifying sandbox files in a quarantine and writing only regular files itself, and the status report (`status.go`), which gathers Git details inside the workshop and restores a changed definition before Workshop commands. Host Git runs against a clone only before its first launch; fetching unpacks the bundle in a quarantine repository instead of touching the clone. |
+| [`internal/workshop`](../internal/workshop/workshop.go) | Defines the external-tool interface (including the interactive `Shell` seam with inherited stdio), provisioning orchestration (`Provision`, and the launch-free `Reprovision`), info parsers, and the `os/exec` backend for Workshop and tar. |
+| [`internal/sandbox`](../internal/sandbox/) | The sandbox registry (XDG data layout, per-sandbox state, active pointer, trusted definition copies), host-side Git for resolving and cloning, the create/list/switch/delete orchestration, the verified bundle fetch (`fetch.go`) with the delete-time unfetched-work check, the push (`push.go`), which creates the bundle in the host repository and has Git inside the workshop receive it, the pull orchestration (`pull.go`), which composes that fetch with a host-side fast-forward-only integrate and the guarded `--force` reset, the untracked-file transfer (`untracked.go`), which moves single-commit bundles in both directions, with the host verifying sandbox files in a quarantine and writing only regular files itself, the per-branch porcelain orchestration (`launch.go`, `shell.go`) with the branch↔sandbox mapping and the default-resolution order, and the status report (`status.go`), which gathers Git details inside the workshop and restores a changed definition before Workshop commands. Host Git runs against a clone only before its first launch; fetching unpacks the bundle in a quarantine repository instead of touching the clone. |
 | [`internal/testsupport`](../internal/testsupport/) | Shared fake Workshop backend and real-Git/scratch-directory helpers. |
 
 These are internal packages, not a public library API. Keep parsing and editing
@@ -59,15 +59,17 @@ preservation limits are documented in the [configuration reference](configuratio
 - `cli.Run(argv, ws, log)` accepts an injected `workshop.Workshop`. Passing `nil`
   selects the real backend. The same argument dispatches `sandbox …`
   subcommands to `internal/sandbox`.
-- `workshop.Provision(ws, spec)` and `workshop.Hostname(ws)` accept a backend
-  rather than constructing one internally. The interface covers launch,
-  directory copy, connection, info, and command execution (`Exec` returns
-  output; `ExecTo` streams a command's stdout into a writer; `ExecFrom`
-  streams a reader into a command's stdin), plus
-  project-scoped `Status`, `Start`, `Remove`, and `ResetOwnership`;
-  `Workshop.ForProject(dir)` returns a backend whose every `workshop`
-  invocation carries `--project DIR` (the bare flow keeps the unscoped
-  backend).
+- `workshop.Provision(ws, spec)`, `workshop.Reprovision(ws, spec)`, and
+  `workshop.Hostname(ws)` accept a backend rather than constructing one
+  internally; `Provision` launches first, while `Reprovision` runs only the
+  copy/connect sequence (a re-entered sandbox uses it). The interface covers
+  launch, directory copy, connection, info, and command execution (`Exec`
+  returns output; `ExecTo` streams a command's stdout into a writer;
+  `ExecFrom` streams a reader into a command's stdin), the interactive
+  `Shell` (inherited stdio), plus project-scoped `Status`, `Start`, `Remove`,
+  and `ResetOwnership`; `Workshop.ForProject(dir)` returns a backend whose
+  every `workshop` invocation carries `--project DIR` (the bare flow keeps
+  the unscoped backend).
 - Side-effecting paths accept `Logger` functions (`func(string)`). Tests capture
   their output with a closure rather than redirecting process stdout. CLI help
   is printed directly by flag parsing.
@@ -79,7 +81,9 @@ preservation limits are documented in the [configuration reference](configuratio
   (`State`: `Off`/`Ready`/`Stopped`, with `start`/`remove`/`reset_ownership`
   transitions), the definition-count checks (`not a project` / `multiple
   workshops found`), the `.workshop.lock` file written by a successful
-  launch, and injected launch failures via `WithLaunchError`. A project fake
+  launch, injected launch failures via `WithLaunchError`, and the
+  shell-not-running refusal (`Shell` records the op and fails unless the
+  workshop is `Ready`). A project fake
   runs `ExecTo`/`ExecFrom` commands for real against its directory, with `/project`
   arguments mapped there and `fakeworkshop.FakeExecEnv` set in the
   environment, so tests can drive real Git as if it ran inside the workshop.

@@ -94,6 +94,9 @@ type Project struct {
 type State struct {
 	Name   string `json:"name"`
 	Branch string `json:"branch"`
+	// HostBranch is the host branch the sandbox belongs to; "" when the
+	// sandbox was created with --name or by 'sandbox create'.
+	HostBranch string `json:"host_branch,omitempty"`
 	// Base is the trusted base commit. Every fetched branch must contain it.
 	// It starts as the commit the sandbox was created from and moves when
 	// BaseRef is pushed.
@@ -114,6 +117,9 @@ type State struct {
 	// remote-tracking ref), to the tip recorded by the last successful push
 	// that included it.
 	Pushed map[string]string `json:"pushed,omitempty"`
+	// SignedTip is the branch tip recorded by 'changes pull --re-sign';
+	// "" until one succeeds. It belongs to the --force reset guard.
+	SignedTip string `json:"signed_tip,omitempty"`
 	// LastFetch is the outcome of the last fetch that got as far as
 	// transferring the sandbox's branches; nil before the first one.
 	LastFetch *FetchResult `json:"last_fetch,omitempty"`
@@ -150,20 +156,44 @@ func (p *Project) trustedDefinition(name string) string {
 	return filepath.Join(p.stateDir(name), "definition.yaml")
 }
 
-// resolveName returns name, or the active sandbox when name is empty. It does
-// not validate the name: load reports unknown names.
-func (p *Project) resolveName(name string) (string, error) {
+// BranchSandboxName maps a host branch to the sandbox name that belongs to
+// it: the same slug rule that maps repository directory names.
+func BranchSandboxName(branch string) string { return slug(branch) }
+
+// ResolveName returns name, or the sandbox to act on by default: the sandbox
+// derived from the current branch, then the active sandbox. A sandbox
+// recorded for a different branch never matches the branch-derived name. It
+// does not validate the name: load reports unknown names.
+func (p *Project) ResolveName(name string) (string, error) {
 	if name != "" {
 		return name, nil
+	}
+	branch := CurrentBranch(p.Repo)
+	if branch != "" {
+		derived := BranchSandboxName(branch)
+		if st, err := p.load(derived); err == nil && (st.HostBranch == "" || st.HostBranch == branch) {
+			return derived, nil
+		}
 	}
 	active, err := p.active()
 	if err != nil {
 		return "", err
 	}
-	if active == "" {
-		return "", errors.New("no active sandbox; name one or run 'my-workshop sandbox switch NAME'")
+	if active != "" {
+		return active, nil
 	}
-	return active, nil
+	names, err := p.names()
+	if err != nil {
+		return "", err
+	}
+	suffix := ""
+	if len(names) > 0 {
+		suffix = " or name one: " + strings.Join(names, ", ")
+	}
+	if branch == "" {
+		return "", errors.New("no active sandbox; launch one with 'my-workshop launch --name NAME'" + suffix)
+	}
+	return "", fmt.Errorf("no sandbox for branch %q and no active sandbox; launch one with 'my-workshop launch'%s", branch, suffix)
 }
 
 // load returns the recorded state for a sandbox.

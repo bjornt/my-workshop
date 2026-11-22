@@ -312,6 +312,22 @@ func (f *FakeWorkshop) ResetOwnership() error {
 	return nil
 }
 
+// Shell records a shell operation. On a project child it fails unless the
+// workshop is Ready, mirroring the real CLI's
+// `cannot exec command in "NAME": not running` error.
+func (f *FakeWorkshop) Shell() error {
+	f.Calls = append(f.Calls, []string{"shell"})
+	if f.Dir != "" {
+		if err := f.checkProject(); err != nil {
+			return err
+		}
+		if f.State != "Ready" {
+			return fmt.Errorf("cannot exec command in %q: not running", f.Name)
+		}
+	}
+	return nil
+}
+
 // Ops returns the first element of each recorded call.
 func (f *FakeWorkshop) Ops() []string {
 	ops := make([]string, len(f.Calls))

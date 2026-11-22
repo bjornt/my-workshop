@@ -91,12 +91,13 @@ var (
 	statusBranchLine = regexp.MustCompile(`^branch ([0-9a-f]{40}|[0-9a-f]{64}) (yes|no) ([0-9]{1,9}) refs/heads/(.+)$`)
 )
 
-// Status reports on the named sandbox, or the active one when name is "".
+// Status reports on the named sandbox, or the resolved default when name is
+// "" (the current branch's sandbox, then the active one).
 // It never runs Git on the host against the clone: Git details come from
 // inside a Ready workshop. A definition that differs from the trusted copy
 // is restored before any Workshop command runs.
 func (p *Project) Status(name string, ws workshop.Workshop) (StatusReport, error) {
-	name, err := p.resolveName(name)
+	name, err := p.ResolveName(name)
 	if err != nil {
 		return StatusReport{}, err
 	}

@@ -42,7 +42,7 @@ func (p *Project) Push(name string, refs []string, ws workshop.Workshop, log Log
 	// or an expression has none.
 	if len(refs) == 0 {
 		if st.BaseRef == "" {
-			return fmt.Errorf("sandbox %q has no base ref because it was not created from a branch or a remote-tracking ref; name the refs to push: my-workshop git push %s REF...", name, name)
+			return fmt.Errorf("sandbox %q has no base ref because it was not created from a branch or a remote-tracking ref; name the refs to push: my-workshop changes push %s REF...", name, name)
 		}
 		refs = []string{st.BaseRef}
 	}
