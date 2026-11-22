@@ -199,7 +199,7 @@ func TestIntegrateForceGuardMembers(t *testing.T) {
 
 	t.Run("base", func(t *testing.T) {
 		log, logs := capture()
-		if err := p.integrate("one", st, PullOptions{Force: true}, log); err != nil {
+		if _, err := p.integrate("one", st, PullOptions{Force: true}, log); err != nil {
 			t.Fatalf("integrate: %v", err)
 		}
 		if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main")); got != tip {
@@ -213,7 +213,7 @@ func TestIntegrateForceGuardMembers(t *testing.T) {
 	t.Run("signed tip", func(t *testing.T) {
 		gitenv.RunGit(t, ".", "reset", "--hard", base)
 		signed := State{Name: "one", HostBranch: "main", Base: strings.Repeat("0", 40), SignedTip: base}
-		if err := p.integrate("one", signed, PullOptions{Force: true}, noopLogger); err != nil {
+		if _, err := p.integrate("one", signed, PullOptions{Force: true}, noopLogger); err != nil {
 			t.Fatalf("integrate: %v", err)
 		}
 		if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main")); got != tip {

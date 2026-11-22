@@ -73,7 +73,11 @@ must not be written through symbolic links.
   names for a plain push), positional arguments after it are paths. An
   untracked transfer never combines with a branch transfer, so the
   all-or-nothing ref transaction, the base-commit rule, and the recorded
-  `last_fetch` state stay exclusively about commits.
+  `last_fetch` state stay exclusively about commits. *(Superseded by ADR 0007:
+  `--untracked` was absorbed into the default working-state step, with
+  `--paths PATH...` as this file-only transfer's spelling and
+  `--commits-only` as the pull-side escape. The transport itself is
+  unchanged.)*
 
 ## Consequences
 

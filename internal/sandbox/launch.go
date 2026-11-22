@@ -51,7 +51,7 @@ func (p *Project) create(name, hostBranch string, opts LaunchOptions, ws worksho
 		if n == 1 {
 			noun = "path"
 		}
-		log(fmt.Sprintf("warning: %d uncommitted or untracked %s in %s are not in the sandbox; copy them with 'my-workshop changes push --untracked [PATH...]'", n, noun, p.Repo))
+		log(fmt.Sprintf("warning: %d uncommitted or untracked %s in %s are not in the sandbox; copy them with 'my-workshop changes push [--paths PATH...]'", n, noun, p.Repo))
 	}
 
 	created, err := p.Create(CreateOptions{Name: name, From: opts.From, Base: opts.Base, HostBranch: hostBranch}, ws, log)

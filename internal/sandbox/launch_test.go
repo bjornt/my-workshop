@@ -120,7 +120,7 @@ func TestLaunchWarnsAboutDirtyHost(t *testing.T) {
 		if err := p.Launch(LaunchOptions{}, fake, log); err != nil {
 			t.Fatalf("Launch: %v", err)
 		}
-		want := "warning: 1 uncommitted or untracked path in " + p.Repo + " are not in the sandbox; copy them with 'my-workshop changes push --untracked [PATH...]'"
+		want := "warning: 1 uncommitted or untracked path in " + p.Repo + " are not in the sandbox; copy them with 'my-workshop changes push [--paths PATH...]'"
 		if !slices.Contains(*logs, want) {
 			t.Fatalf("launch should log %q, got:\n%s", want, strings.Join(*logs, "\n"))
 		}
@@ -137,7 +137,7 @@ func TestLaunchWarnsAboutDirtyHost(t *testing.T) {
 		if err := p.Launch(LaunchOptions{}, fake, log); err != nil {
 			t.Fatalf("Launch: %v", err)
 		}
-		want := "warning: 3 uncommitted or untracked paths in " + p.Repo + " are not in the sandbox; copy them with 'my-workshop changes push --untracked [PATH...]'"
+		want := "warning: 3 uncommitted or untracked paths in " + p.Repo + " are not in the sandbox; copy them with 'my-workshop changes push [--paths PATH...]'"
 		if !slices.Contains(*logs, want) {
 			t.Fatalf("launch should log %q, got:\n%s", want, strings.Join(*logs, "\n"))
 		}

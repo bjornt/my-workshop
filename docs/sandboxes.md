@@ -30,7 +30,8 @@ flow.
   the usual Workshop base image must provide Git (the standard images do).
   Receiving pushes needs `git fetch --atomic` there, which requires Git 2.31.
   The untracked-file transfer also needs `sh`, `mktemp`, `dirname`, `chmod`,
-  `mv`, and `cat` inside the workshop (standard images provide them).
+  `mv`, and `cat`, and the working-state patch transfer needs `head` and
+  `tail`, inside the workshop (standard images provide them).
 
 ## Commands
 
@@ -50,10 +51,10 @@ my-workshop sandbox create [NAME] [--from REF] [--base IMAGE]
 my-workshop sandbox list
 my-workshop sandbox switch NAME
 my-workshop sandbox delete NAME [--force]
-my-workshop changes pull [NAME]
-my-workshop changes push [NAME [REF...]]
-my-workshop changes pull [NAME] --untracked [--force] [PATH...]
-my-workshop changes push [NAME] --untracked [--force] [PATH...]
+my-workshop changes pull [NAME] [--force|--no-integrate] [--commits-only]
+my-workshop changes push [NAME [REF...]] [--force]
+my-workshop changes pull [NAME] --paths [--force] [PATH...]
+my-workshop changes push [NAME] --paths [--force] [PATH...]
 my-workshop sandbox --help
 ```
 
@@ -145,7 +146,7 @@ launched and provisioned from scratch.
   committed content only:
 
   ```text
-  warning: 3 uncommitted or untracked paths in /home/me/src/app are not in the sandbox; copy them with 'my-workshop changes push --untracked [PATH...]'
+  warning: 3 uncommitted or untracked paths in /home/me/src/app are not in the sandbox; copy them with 'my-workshop changes push [--paths PATH...]'
   ```
 
   `1 uncommitted or untracked path` is used in the singular.
@@ -257,23 +258,26 @@ basename, later projects get a short hash suffix in their directory names.
 ## Pulling work from a sandbox
 
 `my-workshop changes pull [NAME]` fetches every local branch of a sandbox into
-your repository and then integrates the sandbox's main branch
-(`sandbox/NAME`) into the branch you are on. `NAME` defaults to the
-[resolved sandbox](#branches-and-sandboxes) (the current branch's sandbox, then
-the active one). The first argument `changes` selects this command family, so a
-workshop YAML literally named `changes` must be written as `./changes` for the
-deprecated bare command. `my-workshop git …` is gone: `my-workshop git fetch`
-and `my-workshop git push` fail with a pointer to `changes pull` and
-`changes push`.
+your repository, integrates the sandbox's main branch (`sandbox/NAME`) into
+the branch you are on, and then copies the sandbox's working-tree state.
+`NAME` defaults to the [resolved sandbox](#branches-and-sandboxes) (the
+current branch's sandbox, then the active one). The first argument `changes`
+selects this command family, so a workshop YAML literally named `changes` must
+be written as `./changes` for the deprecated bare command. `my-workshop git …`
+is gone: `my-workshop git fetch` and `my-workshop git push` fail with a
+pointer to `changes pull` and `changes push`.
 
-The command has two steps. The **fetch** is today's verified bundle transfer,
-unchanged: every sandbox branch lands under `refs/remotes/sandbox/NAME/`,
-all-or-nothing, with the base rule enforced and every commit flagged. The
-**integrate** then moves your branch, but only when the sandbox belongs to it
-(see [Integrate](#integrate) below). Reviewing before anything lands on your
-branch is `changes pull --no-integrate`. The `refs/remotes/sandbox/NAME/`
-namespace keeps its jobs — verified landing zone, audit trail, stacks, undo —
-but the common flow never types it.
+The command has three steps. The **fetch** is today's verified bundle
+transfer, unchanged: every sandbox branch lands under
+`refs/remotes/sandbox/NAME/`, all-or-nothing, with the base rule enforced and
+every commit flagged. The **integrate** then moves your branch, but only when
+the sandbox belongs to it (see [Integrate](#integrate) below). The
+**working-state step** then copies the sandbox's staged edits, unstaged edits,
+and untracked files (see [Working-state step](#working-state-step)). Reviewing
+before anything lands on your branch is `changes pull --no-integrate`, and
+`changes pull --commits-only` skips the working-state step. The
+`refs/remotes/sandbox/NAME/` namespace keeps its jobs — verified landing
+zone, audit trail, stacks, undo — but the common flow never types it.
 
 ### The verified fetch step
 
@@ -398,11 +402,12 @@ there, and only then moves refs (see
 
 When the resolved sandbox's recorded branch is the branch you are on, its main
 branch integrates into your branch after the fetch. Host Git runs against your
-repository; the sandbox is never invoked.
+repository; the sandbox is never invoked for the integrate itself.
 
 - **Fast-forward** (your tip is an ancestor of the sandbox tip): `git merge
   --ff-only` semantics, working tree updated. The undo tip is your branch's tip
-  before the pull.
+  before the pull. The `undo with:` line prints after the working-state step,
+  so the undo command undoes the whole transfer.
 
   ```text
   Integrated into fix-login: fast-forwarded to b647084 (2 commits)
@@ -412,7 +417,8 @@ repository; the sandbox is never invoked.
   `1 commit` is used in the singular.
 - **Already current** (your tip is the sandbox tip):
   `Integrated into fix-login: already up to date` — no undo line, nothing
-  moved.
+  moved. The working-state step still runs, so a re-run after a partial
+  transfer still brings the rest.
 - **Diverged** (you committed, the agent committed): the integrate refuses;
   your branch is never merged or rebased for you. The fetch results stand; only
   the integrate is refused:
@@ -449,10 +455,81 @@ integrate skipped: sandbox "fix-login" has no branch "sandbox/fix-login"
 ```
 
 `--force` and `--no-integrate` together are a usage error
-(`--force and --no-integrate cannot be used together`). With `--untracked`,
-`--force` instead means overwrite-existing (see
-[Transferring untracked files](#transferring-untracked-files)), and the pull
-never integrates.
+(`--force and --no-integrate cannot be used together`). `--commits-only`
+skips the working-state step; `--commits-only` and `--paths` together are also
+a usage error (`--commits-only and --paths cannot be used together`).
+
+### Working-state step
+
+When the integrate step actually integrated — fast-forwarded, reset with
+`--force`, or reported already up to date — and `--commits-only` was not
+given, `changes pull` brings the sandbox's uncommitted work, in order:
+
+1. **Staged edits**, applied with `git apply --index`, so they land staged
+   (`git status --porcelain` shows `M `, not ` M`).
+2. **Unstaged edits**, applied with plain `git apply`, so they land unstaged.
+3. **Untracked files**, through the verified bundle transport, unchanged.
+
+```text
+Fetched sandbox fix-login (base de1dbfe) into refs/remotes/sandbox/fix-login/:
+  sandbox/fix-login/sandbox/fix-login: new, 2 commits since the base
+    92b3ecf Address edge case [author: Agent <agent@bot>] [committer: Agent <agent@bot>]
+    243a0d7 Add oauth fix [author: Agent <agent@bot>] [committer: Agent <agent@bot>]
+Integrated into fix-login: fast-forwarded to 92b3ecf (2 commits)
+Working state from sandbox fix-login:
+  fix.txt: applied (staged)
+  notes.md: applied (unstaged)
+  NOTES.md: new
+undo with: git reset --hard de1dbfe
+```
+
+Every applied or written file is listed. A patch that is already applied (a
+re-run) is reported as `already applied` and counts as satisfied. When the
+sandbox has no working state at all, the step prints
+`No working-tree state in sandbox fix-login.`
+
+The `undo with:` line is the last line of a pull that moved the branch, after
+the working-state report — and it is still printed when the working-state step
+fails afterward.
+
+**Enforcement.** Every non-empty patch is parsed by Git (`git apply
+--summary` plus `git apply --numstat`) before anything is applied. An entry
+that is a symbolic link, a submodule entry, a Workshop definition or additions
+path, or any path the untracked rules refuse is rejected, as is a path Git
+itself rejects (traversal, `.git`). Both patches are checked before either is
+applied, so a refusal leaves the host tree and index untouched:
+
+```text
+working state from sandbox "fix-login" was not pulled:
+  link: is a symbolic link
+  notes/workshop.my.yaml: is a Workshop definition or additions file
+Nothing was written to /home/me/src/app.
+```
+
+A patch whose context no longer matches (the user edited the same lines) is
+rejected:
+
+```text
+working state from sandbox "fix-login" was not pulled:
+  fix.txt: patch does not apply
+Nothing was written to /home/me/src/app.
+```
+
+The untracked half then runs under its own all-or-nothing rules
+([Transferring untracked and scoped files](#transferring-untracked-and-scoped-files));
+its refusal can follow already-applied patches, and re-running with `--force`
+converges because applied patches are recognized instead of re-rejected.
+
+When the integrate step was skipped (`--no-integrate`, detached `HEAD`, an
+untied or cross-branch sandbox, or a missing main branch), the working-state
+step is skipped too, with one line after the integrate note:
+
+```text
+working-tree state not pulled: your branch is not at the sandbox's tip
+```
+
+`--commits-only` skips the step silently: the output is exactly the fetch and
+integrate report.
 
 ## Pushing host commits to a sandbox
 
@@ -477,10 +554,11 @@ The base of sandbox fix-login moved from 1a2b3c4 to e625166. Every sandbox branc
 
 Inside the workshop the pushed refs appear under `refs/remotes/host/`, for
 example as the target of `git rebase host/origin/main` or `git merge
-host/main`. A push changes nothing else in the sandbox — not `HEAD`, local
-branches, index, or working tree — and nothing in your repository: the bundle
-is created from your repository and streamed into the workshop, where Git
-receives it, so no sandbox hook or configuration ever runs on the host.
+host/main`. The commit push changes nothing else in the sandbox — not `HEAD`,
+local branches, index, or working tree — and nothing in your repository: the
+bundle is created from your repository and streamed into the workshop, where
+Git receives it, so no sandbox hook or configuration ever runs on the host.
+The working-state step then moves the host's uncommitted work, below.
 
 **The base ref.** `sandbox create` records the ref that `--from` named: a
 local branch (`HEAD` while a branch is checked out, `main`, or
@@ -539,16 +617,49 @@ Failures — in every case the recorded base and pushed refs stay as they were:
 Before the transfer, the sandbox's trusted Workshop definition is restored,
 as `changes pull` does.
 
-## Transferring untracked files
+### Working-state step
 
-`my-workshop changes push [NAME] --untracked [--force] [PATH...]` copies the
+After the commit push, a default `changes push` hands over the host's
+uncommitted work, in order: **staged edits**, **unstaged edits**, and every
+**untracked, non-ignored file**. Staging is preserved inside the sandbox. The
+diffs are relative to the host branch tip, so they apply cleanly at hand-off
+time; applicability is checked inside the workshop before applying, and a
+mismatch refuses the whole working-state step — nothing is written in the
+sandbox, and the untracked files are not attempted:
+
+```text
+working state was not pushed to sandbox "fix-login":
+  fix.txt: patch does not apply
+Nothing was written in the sandbox.
+```
+
+An unscoped, non-empty untracked selection warns before anything is sent:
+
+```text
+warning: pushing every untracked, non-ignored file to sandbox fix-login; keep secrets ignored, or select files with '--paths PATH...'
+```
+
+`--force` means overwrite-existing for the untracked half. Patches never
+overwrite by force — a mismatch is always a refusal. A default push with no
+staged edits, unstaged edits, or untracked files sends nothing beyond the
+commits and prints nothing about working state. The commit push has already
+happened when the working-state step refuses, because commits and working
+state are separate syncable steps.
+
+## Transferring untracked and scoped files
+
+`my-workshop changes push [NAME] --paths [--force] [PATH...]` copies the
 selected untracked, non-ignored files of your checkout into the sandbox, and
-`my-workshop changes pull [NAME] --untracked [--force] [PATH...]` copies the
-sandbox's untracked files into your working tree. Specs, change plans, and an
-agent's notes can then round-trip without throwaway commits:
+`my-workshop changes pull [NAME] --paths [--force] [PATH...]` copies the
+sandbox's untracked files into your working tree. This is the file-only
+spelling: it never fetches, integrates, pushes commits, or moves diffs. The
+default `changes pull` / `changes push` runs this same untracked transfer as
+the last part of its working-state step (see the sections above), selecting
+every untracked, non-ignored file. Specs, change plans, and an agent's notes
+can round-trip without throwaway commits:
 
 ```console
-$ my-workshop changes push --untracked epics/login
+$ my-workshop changes push --paths epics/login
 + workshop list --project /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login --no-headers
 Bundling 2 untracked files for sandbox fix-login
 Pushed untracked files to sandbox fix-login:
@@ -557,7 +668,7 @@ Pushed untracked files to sandbox fix-login:
 ```
 
 ```console
-$ my-workshop changes pull --untracked epics/login
+$ my-workshop changes pull --paths epics/login
 + workshop list --project /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login --no-headers
 Bundling untracked files of sandbox fix-login inside its workshop
 Fetched untracked files from sandbox fix-login into /home/me/src/app:
@@ -567,8 +678,9 @@ Fetched untracked files from sandbox fix-login into /home/me/src/app:
 ```
 
 - `NAME` defaults to the [resolved sandbox](#branches-and-sandboxes) and must
-  come before `--untracked`;
-  every positional argument after `--untracked` is a `PATH`.
+  come before `--paths`; every positional argument after `--paths` is a
+  `PATH`. There is no `--untracked` spelling anymore: it fails with a pointer
+  to the working-state default and `--paths`.
 - `PATH` is relative to the top level of the repository, whatever the current
   directory is. It is matched literally: `*` and `?` are ordinary characters.
   A directory selects every untracked file below it, and `.` selects
@@ -578,9 +690,8 @@ Fetched untracked files from sandbox fix-login into /home/me/src/app:
   paths and stay untracked there. The sandbox's `HEAD`, branches, refs,
   index, and tracked files do not change, and neither do your repository's:
   no ref, `HEAD`, index entry, or object changes, and fetched files stay
-  untracked. `changes pull --untracked` does not fetch branches and does not
-  change the recorded last fetch that `my-workshop info` shows; without
-  `--untracked`, `changes pull` and `changes push` behave as before.
+  untracked. `changes pull --paths` does not fetch branches and does not
+  change the recorded last fetch that `my-workshop info` shows.
 
 Each transferred file is listed in Git's path order with one state:
 
@@ -865,16 +976,17 @@ under the agent's control.
   intent. Review the flagged commits before merging, building, or running
   them on the host. Fetching never runs anything from the sandbox on the
   host.
-- **Fetched untracked files are agent-authored too.**
-  `changes pull --untracked` verifies that the bundle is intact and applies the
-  path rules, but the content is whatever the sandbox sent. Files that tools
-  run automatically — `.envrc`, editor task files, build scripts — need
-  review before you let anything execute them.
-- **`changes push --untracked` without `PATH` sends every untracked, non-ignored
-  host file** to the agent, which can read all of them. Name the `PATH`s you
-  mean to send, and keep secrets such as `.env` out of the selection by
-  ignoring them (`git ls-files --others --exclude-standard` lists exactly
-  what would be sent).
+- **Fetched patches and untracked files are agent-authored too.**
+  `changes pull` verifies each patch's parse and applies the path rules, and
+  verifies the untracked bundle, but the content is whatever the sandbox sent.
+  Files that tools run automatically — `.envrc`, editor task files, build
+  scripts — need review before you let anything execute them.
+- **A default `changes push` sends every untracked, non-ignored host file**
+  (a default pull does the same in the other direction); both warn before an
+  unscoped, non-empty push selection. Name the `PATH`s you mean to send with
+  `--paths`, and keep secrets such as `.env` out of the selection by ignoring
+  them (`git ls-files --others --exclude-standard` lists exactly what would be
+  sent).
 - **Do not run `workshop launch` or `workshop refresh` in a clone after
   editing its definition** unless you have reviewed the file: you would be
   launching agent-authored configuration on the host. `my-workshop info`
@@ -900,8 +1012,8 @@ inside its workshop and deletes it when nothing would be lost:
   sandbox; and
 - `git status --porcelain` inside the workshop prints nothing. That means no
   uncommitted changes and no untracked, non-ignored files — including files
-  that were transferred there with `changes push --untracked` or fetched into
-  the sandbox in any other way.
+  that were transferred there with a working-state `changes push`,
+  `changes pull`, or a `--paths` transfer.
 
 A fresh sandbox that nobody changed can therefore be deleted without
 `--force`. The check needs a running workshop: when it is not `Ready`, delete
@@ -950,11 +1062,12 @@ sandbox is deleted.
 - **`changes pull` rejected: verification failed** (`objects from sandbox …
   failed verification`): the sandbox produced Git objects that fail `fsck`.
   Treat the sandbox as compromised; the objects were not stored.
-- **An untracked transfer refused files**: the refusal lists every refused
-  path and wrote nothing. Remove or rename the conflict, re-run with
-  `--force` to overwrite files that exist with different content, or name
-  `PATH`s that leave the refused files out.
-- **`changes pull --untracked` rejected: verification failed**
+- **A working-state or untracked transfer refused files**: the refusal lists
+  every refused path and wrote nothing. Remove or rename the conflict, re-run
+  with `--force` to overwrite files that exist with different content (the
+  untracked half), or name `PATH`s that leave the refused files out. Patches
+  never overwrite by force — a mismatch always refuses.
+- **A fetch of untracked files rejected: verification failed**
   (`untracked files from sandbox … failed verification`): the sandbox sent
   Git objects that fail `fsck`. Treat the sandbox as compromised; nothing
   was written.
@@ -962,6 +1075,10 @@ sandbox is deleted.
   workshop could not receive the files; fix the cause inside the workshop,
   then re-run. With a very large selection the argument list itself can
   overflow — narrow the `PATH`s instead.
+- **`working state was not pushed to sandbox …`**: the patches did not apply
+  at hand-off time (the agent has since edited or committed over those files);
+  commit, stash, or resolve the sandbox's state, then re-run. Nothing was
+  written in the sandbox for the working state.
 - **`changes push` could not deliver branches** (`could not deliver branches to
   sandbox …`): a ref inside the sandbox blocks `refs/remotes/host/REF`, or
   the sandbox no longer has the history the bundle builds on. Fix the
@@ -991,17 +1108,18 @@ sandbox is deleted.
 ## Limits
 
 - my-workshop fetches commits out of a sandbox into a remote-tracking
-  namespace and pushes host refs into one, and untracked files in either
-  direction with `changes pull/push --untracked`. Only host branches and
-  remote-tracking refs are pushed, and `refs/remotes/host/` is never pruned;
-  tags and detached commits are not fetched. Untracked transfers carry regular files only: not ignored files,
-  empty directories, symbolic links, nested repositories, submodule contents,
-  file ownership, timestamps, or permission bits other than the executable
-  bit. They neither delete files the sender no longer has nor sync
-  directories, a branch transfer and an untracked transfer cannot be combined
-  in one command, `PATH` is always relative to the repository top level with
-  no glob patterns, and there is no size limit or confirmation prompt for
-  large or sensitive selections.
+  namespace and pushes host refs into one, and moves staged edits, unstaged
+  edits, and untracked files in either direction with `changes pull` /
+  `changes push` (or untracked files only with `--paths`). Only host branches
+  and remote-tracking refs are pushed, and `refs/remotes/host/` is never
+  pruned; tags and detached commits are not fetched. Working-state and
+  untracked transfers carry regular files only: not ignored files, empty
+  directories, symbolic links, nested repositories, submodule contents, file
+  ownership, timestamps, or permission bits other than the executable bit.
+  They neither delete files the sender no longer has nor sync directories,
+  `--paths` never mixes with commits or diffs, `PATH` is always relative to
+  the repository top level with no glob patterns, and there is no size limit
+  or confirmation prompt for large or sensitive selections.
 - One workshop per sandbox; no sharing.
 - Projects whose clone defines more than one workshop are rejected.
 - Sandboxes are tied to the repository's absolute path; moving the

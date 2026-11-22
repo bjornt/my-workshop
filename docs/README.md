@@ -9,7 +9,7 @@ current limitations.
 
 | Page | Purpose |
 | --- | --- |
-| [Sandboxes](sandboxes.md) | How to launch, enter, inspect, and remove the current branch's sandbox; how to create, list, switch, push to and pull from, transfer untracked files with, and delete sandboxes explicitly; and how to recover from their failures. |
+| [Sandboxes](sandboxes.md) | How to launch, enter, inspect, and remove the current branch's sandbox; how to create, list, switch, push to and pull from, move working-tree state with, and delete sandboxes explicitly; and how to recover from their failures. |
 | [Usage and recovery](usage.md) | How to run the bare CLI, select a YAML file, understand provisioning, and manage local Git hiding. |
 | [Configuration reference](configuration.md) | Additions lookup, supported syntax and fields, base selection, and additive YAML editing. |
 
@@ -59,3 +59,8 @@ and the default-resolution order.
 reset](adr/0006-changes-pull-integrate.md) records the integrate step of the
 `changes` transfer family, the fast-forward-only rule, and the exact guard set
 of the `--force` reset.
+
+[ADR 0007: Working-tree state crosses the boundary as verified
+patches](adr/0007-working-state-as-verified-patches.md) records the staged/
+unstaged patch transport and its enforcement, and supersedes ADR 0004's CLI
+separation bullet (`--untracked` → `--paths`).

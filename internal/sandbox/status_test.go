@@ -171,7 +171,7 @@ func TestStatusAfterPush(t *testing.T) {
 
 	log, _ := capture()
 	gitenv.CommitFile(t, ".", "host.txt", "host\n")
-	if err := p.Push("one", nil, fake, log); err != nil {
+	if err := p.Push("one", nil, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 	agent(t, tree, "merge", "--ff-only", "host/main")

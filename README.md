@@ -21,11 +21,11 @@ never modified. `my-workshop changes push` sends new host commits on the base
 ref into the sandbox as remote-tracking refs, and `my-workshop changes pull`
 later brings the sandbox's commits back into your repository under a verified
 remote-tracking namespace and fast-forwards the branch you are on, so nothing
-lands before Git's object checks and the sandbox's history check pass.
-Untracked files such as specs and an agent's notes move in either direction
-with `my-workshop changes push --untracked` and
-`my-workshop changes pull --untracked`. See
-[sandboxes](docs/sandboxes.md).
+lands before Git's object checks and the sandbox's history check pass. A
+default `changes pull`/`changes push` also moves the working-tree state —
+staged edits, unstaged edits, and untracked files such as specs and an agent's
+notes — in either direction, so nothing uncommitted needs a throwaway commit.
+See [sandboxes](docs/sandboxes.md).
 
 **Bare in-place run (deprecated).** Running `my-workshop` without a command
 still works in place and warns about its deprecation:
@@ -84,10 +84,10 @@ From the project directory where you would normally run `workshop launch`:
 my-workshop launch                              # create or re-enter the current branch's sandbox
 my-workshop shell                               # enter it
 my-workshop info                                # check it: workshop, unfetched work, definition
-my-workshop changes push                        # send new host commits on the base ref to the sandbox
-my-workshop changes push --untracked docs/specs # copy untracked specs into the sandbox
-my-workshop changes pull                        # bring the sandbox's commits back, verified, and fast-forward this branch
-my-workshop changes pull --untracked            # bring the agent's untracked notes back, verified
+my-workshop changes push                        # send host commits and working state to the sandbox
+my-workshop changes push --paths docs/specs     # copy only those untracked specs into the sandbox
+my-workshop changes pull                        # bring the sandbox's commits and working state back, verified, and fast-forward this branch
+my-workshop changes pull --paths                # bring only the agent's untracked notes back, verified
 git push origin fix-login                       # publish the integrated commits
 my-workshop remove                              # delete the branch's sandbox when done
 ```
@@ -121,12 +121,13 @@ Workshop and does not change the working directory.
 
 - **The bare command is deprecated.** It still works in place, but new setups
   should use `my-workshop launch`.
-- **Sandboxes do not copy uncommitted work.** A sandbox clones committed
+- **Sandboxes do not start with uncommitted work.** A sandbox clones committed
   content at `--from`; uncommitted and untracked files in your checkout stay
-  behind, except for the files you transfer explicitly with
-  `my-workshop changes push --untracked [PATH...]`. Sandboxes are also not
-  backups: `sandbox delete` refuses while commits are unfetched or the
-  working tree is dirty, and a `--force` deletion is permanent.
+  behind until you transfer them with `my-workshop changes push` (the whole
+  working state) or `my-workshop changes push --paths [PATH...]` (named
+  untracked files only). Sandboxes are also not backups: `sandbox delete`
+  refuses while commits are unfetched or the working tree is dirty, and a
+  `--force` deletion is permanent.
 - Git hiding is best effort, not a guarantee against commits. It does not
   unstage changes or provide a backup.
 - **`my-workshop --revert` can discard local edits.** For a tracked Workshop YAML

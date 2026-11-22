@@ -31,7 +31,7 @@ func TestPushDeliversBaseRefAndMovesBase(t *testing.T) {
 	hostBefore := hostRefs(t)
 	localBefore := sandboxLocal(t, tree)
 	log, logs := capture()
-	if err := p.Push("one", nil, fake, log); err != nil {
+	if err := p.Push("one", nil, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 
@@ -72,7 +72,7 @@ func TestPushThenRebaseThenFetch(t *testing.T) {
 
 	gitenv.CommitFile(t, ".", "host.txt", "host\n")
 	log, _ = capture()
-	if err := p.Push("one", nil, fake, log); err != nil {
+	if err := p.Push("one", nil, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 	agent(t, tree, "rebase", "host/main")
@@ -98,7 +98,7 @@ func TestFetchAfterPushRejectsBranchesWithoutPushedCommits(t *testing.T) {
 		agentCommit(t, tree, "a.txt", "a\n", "a")
 		gitenv.CommitFile(t, ".", "host.txt", "host\n")
 		log, _ := capture()
-		if err := p.Push("one", nil, fake, log); err != nil {
+		if err := p.Push("one", nil, PushOptions{}, fake, log); err != nil {
 			t.Fatalf("Push: %v", err)
 		}
 		refsBefore := strings.TrimSpace(gitenv.RunGit(t, ".", "for-each-ref", "refs/remotes/sandbox/"))
@@ -134,7 +134,7 @@ func TestFetchAfterPushRejectsBranchesWithoutPushedCommits(t *testing.T) {
 			t.Fatalf("load: %v", err)
 		}
 		log, _ := capture()
-		if err := p.Push("one", nil, fake, log); err != nil {
+		if err := p.Push("one", nil, PushOptions{}, fake, log); err != nil {
 			t.Fatalf("Push: %v", err)
 		}
 		agent(t, tree, "rebase", "host/main")
@@ -173,7 +173,7 @@ func TestPushBranchOlderThanBase(t *testing.T) {
 	}
 
 	log, _ := capture()
-	if err := p.Push("one", []string{"old"}, fake, log); err != nil {
+	if err := p.Push("one", []string{"old"}, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 
@@ -194,7 +194,7 @@ func TestPushReportStates(t *testing.T) {
 	p, fake, _ := fetchProject(t)
 
 	log, logs := capture()
-	if err := p.Push("one", nil, fake, log); err != nil {
+	if err := p.Push("one", nil, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("first push: %v", err)
 	}
 	if got := logLine(*logs, "host/main:"); !strings.Contains(got, "host/main: new, now ") {
@@ -202,7 +202,7 @@ func TestPushReportStates(t *testing.T) {
 	}
 
 	log, logs = capture()
-	if err := p.Push("one", nil, fake, log); err != nil {
+	if err := p.Push("one", nil, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("second push: %v", err)
 	}
 	if got := logLine(*logs, "host/main:"); !strings.Contains(got, "host/main: unchanged, at ") {
@@ -212,7 +212,7 @@ func TestPushReportStates(t *testing.T) {
 	gitenv.CommitFile(t, ".", "c.txt", "c\n")
 	was := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main~1"))
 	log, logs = capture()
-	if err := p.Push("one", nil, fake, log); err != nil {
+	if err := p.Push("one", nil, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("third push: %v", err)
 	}
 	now := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main"))
@@ -222,7 +222,7 @@ func TestPushReportStates(t *testing.T) {
 
 	gitenv.RunGit(t, ".", "commit", "--amend", "-m", "amended")
 	log, logs = capture()
-	if err := p.Push("one", nil, fake, log); err != nil {
+	if err := p.Push("one", nil, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("fourth push: %v", err)
 	}
 	if got := logLine(*logs, "host/main:"); !strings.Contains(got, "host/main: rewritten since the last push, now ") || !strings.Contains(got, " (was "+shortSHA(now)+")") {
@@ -241,7 +241,7 @@ func TestPushOtherBranchKeepsBase(t *testing.T) {
 	}
 
 	log, logs := capture()
-	if err := p.Push("one", []string{"feature"}, fake, log); err != nil {
+	if err := p.Push("one", []string{"feature"}, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 
@@ -273,12 +273,12 @@ func TestPushDefaultNeedsBaseRef(t *testing.T) {
 		}
 
 		log, _ := capture()
-		pushErr := p.Push("two", nil, fake, log)
+		pushErr := p.Push("two", nil, PushOptions{}, fake, log)
 		if pushErr == nil || !strings.Contains(pushErr.Error(), "has no base ref") {
 			t.Fatalf("expected the no-base-ref error, got: %v", pushErr)
 		}
 		log, _ = capture()
-		if err := p.Push("two", []string{"main"}, fake, log); err != nil {
+		if err := p.Push("two", []string{"main"}, PushOptions{}, fake, log); err != nil {
 			t.Fatalf("named push: %v", err)
 		}
 		after, err := p.load("two")
@@ -296,7 +296,7 @@ func TestPushDefaultNeedsBaseRef(t *testing.T) {
 			t.Fatalf("Create two: %v", err)
 		}
 		log, _ := capture()
-		if err := p.Push("two", nil, fake, log); err != nil {
+		if err := p.Push("two", nil, PushOptions{}, fake, log); err != nil {
 			t.Fatalf("default push: %v", err)
 		}
 	})
@@ -307,7 +307,7 @@ func TestPushDefaultNeedsBaseRef(t *testing.T) {
 			t.Fatalf("Create two: %v", err)
 		}
 		log, _ := capture()
-		if err := p.Push("two", nil, fake, log); err != nil {
+		if err := p.Push("two", nil, PushOptions{}, fake, log); err != nil {
 			t.Fatalf("default push: %v", err)
 		}
 	})
@@ -326,7 +326,7 @@ func TestPushDefaultNeedsBaseRef(t *testing.T) {
 			t.Fatalf("BaseRef = %q, want empty for a tag", st.BaseRef)
 		}
 		log, _ := capture()
-		pushErr := p.Push("two", nil, fake, log)
+		pushErr := p.Push("two", nil, PushOptions{}, fake, log)
 		if pushErr == nil || !strings.Contains(pushErr.Error(), "has no base ref") {
 			t.Fatalf("expected the no-base-ref error, got: %v", pushErr)
 		}
@@ -348,7 +348,7 @@ func TestPushUnknownRef(t *testing.T) {
 		{"refs/tags/v1", "refs/tags/v1"},
 	} {
 		log, _ := capture()
-		err := p.Push("one", []string{tc.ref}, fake, log)
+		err := p.Push("one", []string{tc.ref}, PushOptions{}, fake, log)
 		want := fmt.Sprintf("no branch or remote-tracking ref named %q in %s", tc.named, p.Repo)
 		if err == nil || err.Error() != want {
 			t.Fatalf("Push(%q) error = %v, want %q", tc.ref, err, want)
@@ -373,7 +373,7 @@ func TestPushRequiresReadyWorkshop(t *testing.T) {
 	fake.Project(tree).State = "Stopped"
 
 	log, _ := capture()
-	err := p.Push("one", nil, fake, log)
+	err := p.Push("one", nil, PushOptions{}, fake, log)
 	if err == nil || !strings.Contains(err.Error(), "is Stopped") || !strings.Contains(err.Error(), "workshop start --project") {
 		t.Fatalf("expected the not-ready error, got: %v", err)
 	}
@@ -389,7 +389,7 @@ func TestPushMissingTree(t *testing.T) {
 	if err := os.RemoveAll(tree); err != nil {
 		t.Fatal(err)
 	}
-	err := p.Push("one", nil, fake, noopLogger)
+	err := p.Push("one", nil, PushOptions{}, fake, noopLogger)
 	if err == nil || !strings.Contains(err.Error(), "has no directory") {
 		t.Fatalf("expected the missing-directory error, got: %v", err)
 	}
@@ -406,7 +406,7 @@ func TestPushFailureInSandboxRecordsNothing(t *testing.T) {
 	gitenv.CommitFile(t, ".", "c.txt", "c\n")
 
 	log, _ := capture()
-	pushErr := p.Push("one", nil, fake, log)
+	pushErr := p.Push("one", nil, PushOptions{}, fake, log)
 	if pushErr == nil || !strings.Contains(pushErr.Error(), `could not deliver branches to sandbox "one"`) {
 		t.Fatalf("expected the delivery failure, got: %v", pushErr)
 	}
@@ -427,7 +427,7 @@ func TestDeleteAcceptsPushedTips(t *testing.T) {
 	gitenv.RunGit(t, ".", "checkout", "main")
 
 	log, _ := capture()
-	if err := p.Push("one", []string{"feature"}, fake, log); err != nil {
+	if err := p.Push("one", []string{"feature"}, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 	agent(t, tree, "branch", "feature", "host/feature")
@@ -492,7 +492,7 @@ func TestPushDefaultPushesRemoteBaseRef(t *testing.T) {
 	want := remoteTip()
 	hostBefore := hostRefs(t)
 	log, logs := capture()
-	if err := p.Push("one", nil, fake, log); err != nil {
+	if err := p.Push("one", nil, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 
@@ -536,7 +536,7 @@ func TestPushAcceptsRemoteTrackingArg(t *testing.T) {
 		{"origin/main", "refs/remotes/origin/main"},
 	} {
 		log, logs := capture()
-		if err := p.Push("one", refs, fake, log); err != nil {
+		if err := p.Push("one", refs, PushOptions{}, fake, log); err != nil {
 			t.Fatalf("Push(%v): %v", refs, err)
 		}
 		if got := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "refs/remotes/host/origin/main")); got != want {
@@ -578,7 +578,7 @@ func TestPushRemoteHEADHasNoSpecialMeaning(t *testing.T) {
 	}
 
 	log, logs := capture()
-	if err := p.Push("one", []string{"origin/HEAD"}, fake, log); err != nil {
+	if err := p.Push("one", []string{"origin/HEAD"}, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("Push origin/HEAD: %v", err)
 	}
 	if got := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "refs/remotes/host/origin/HEAD")); got != want {
@@ -608,7 +608,7 @@ func TestPushWarnsWhenBehindUpstream(t *testing.T) {
 	advanceOrigin(t, "one.txt", "1\n", "one")
 	hostBefore := hostRefs(t)
 	log, logs := capture()
-	if err := p.Push("one", []string{"main"}, fake, log); err != nil {
+	if err := p.Push("one", []string{"main"}, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 	warning := logLine(*logs, "warning:")
@@ -625,7 +625,7 @@ func TestPushWarnsWhenBehindUpstream(t *testing.T) {
 	advanceOrigin(t, "two.txt", "2\n", "two")
 	advanceOrigin(t, "three.txt", "3\n", "three")
 	log, logs = capture()
-	if err := p.Push("one", []string{"main"}, fake, log); err != nil {
+	if err := p.Push("one", []string{"main"}, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 	if warning := logLine(*logs, "warning:"); !strings.Contains(warning, "main is 3 commits behind origin/main") {
@@ -635,7 +635,7 @@ func TestPushWarnsWhenBehindUpstream(t *testing.T) {
 	gitenv.RunGit(t, ".", "checkout", "-b", "solo")
 	hostBefore = hostRefs(t)
 	log, logs = capture()
-	if err := p.Push("one", []string{"solo"}, fake, log); err != nil {
+	if err := p.Push("one", []string{"solo"}, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("Push solo: %v", err)
 	}
 	if warning := logLine(*logs, "warning:"); warning != "" {
@@ -648,7 +648,7 @@ func TestPushWarnsWhenBehindUpstream(t *testing.T) {
 	gitenv.RunGit(t, ".", "checkout", "main")
 	hostBefore = hostRefs(t)
 	log, logs = capture()
-	if err := p.Push("one", []string{"origin/main"}, fake, log); err != nil {
+	if err := p.Push("one", []string{"origin/main"}, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("Push origin/main: %v", err)
 	}
 	if warning := logLine(*logs, "warning:"); warning != "" {

@@ -561,40 +561,55 @@ func TestChangesPushEndToEnd(t *testing.T) {
 	}
 }
 
-func TestChangesUntrackedArgumentChecks(t *testing.T) {
-	t.Run("push --force without --untracked", func(t *testing.T) {
+func TestChangesPathsAndTombstoneChecks(t *testing.T) {
+	t.Run("push --force without --paths is a full push", func(t *testing.T) {
 		newSandboxRepo(t, "workshop.yaml")
+		gitenv.CommitFile(t, ".", "README.md", "hi\n") // the base needs a parent for the incremental bundle
+		fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
 		log, _ := logger()
-		err := Run([]string{"changes", "push", "--force"}, fakeworkshop.New(), log)
-		if err == nil || !strings.Contains(err.Error(), "--force is only valid with --untracked") {
-			t.Fatalf("error should reject --force alone, got: %v", err)
+		if err := Run([]string{"sandbox", "create", "fix"}, fake, log); err != nil {
+			t.Fatalf("sandbox create: %v", err)
+		}
+		gitenv.CommitFile(t, ".", "host.txt", "host\n")
+		log, _ = logger()
+		if err := Run([]string{"changes", "push", "--force"}, fake, log); err != nil {
+			t.Fatalf("--force without --paths should be a full push: %v", err)
 		}
 	})
 
-	t.Run("push with branches and --untracked", func(t *testing.T) {
+	t.Run("push with branches and --paths", func(t *testing.T) {
 		newSandboxRepo(t, "workshop.yaml")
 		log, _ := logger()
-		err := Run([]string{"changes", "push", "one", "main", "--untracked"}, fakeworkshop.New(), log)
-		if err == nil || !strings.Contains(err.Error(), "usage: my-workshop changes push [NAME] --untracked [--force] [PATH...]") {
-			t.Fatalf("error should show the untracked push usage, got: %v", err)
+		err := Run([]string{"changes", "push", "one", "main", "--paths"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), "my-workshop changes push [NAME] --paths [--force] [PATH...]") {
+			t.Fatalf("error should show the paths push usage, got: %v", err)
 		}
 	})
 
-	t.Run("pull with two names before --untracked", func(t *testing.T) {
+	t.Run("pull with two names before --paths", func(t *testing.T) {
 		newSandboxRepo(t, "workshop.yaml")
 		log, _ := logger()
-		err := Run([]string{"changes", "pull", "a", "b", "--untracked"}, fakeworkshop.New(), log)
+		err := Run([]string{"changes", "pull", "a", "b", "--paths"}, fakeworkshop.New(), log)
 		if err == nil || !strings.Contains(err.Error(), "usage: my-workshop changes pull") {
 			t.Fatalf("error should show the pull usage, got: %v", err)
 		}
 	})
 
-	t.Run("pull --untracked with an escaping PATH", func(t *testing.T) {
+	t.Run("pull --paths with an escaping PATH", func(t *testing.T) {
 		newSandboxRepo(t, "workshop.yaml")
 		log, _ := logger()
-		err := Run([]string{"changes", "pull", "--untracked", "../x"}, fakeworkshop.New(), log)
+		err := Run([]string{"changes", "pull", "--paths", "../x"}, fakeworkshop.New(), log)
 		if err == nil || !strings.Contains(err.Error(), "must be relative to the top level of the repository") {
 			t.Fatalf("error should reject the PATH, got: %v", err)
+		}
+	})
+
+	t.Run("commits-only combines with paths as an error", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"changes", "pull", "--commits-only", "--paths", "docs"}, fakeworkshop.New(), log)
+		if err == nil || err.Error() != "--commits-only and --paths cannot be used together" {
+			t.Fatalf("expected the conflict error, got: %v", err)
 		}
 	})
 
@@ -607,7 +622,22 @@ func TestChangesUntrackedArgumentChecks(t *testing.T) {
 	})
 }
 
-func TestChangesUntrackedRoundTrip(t *testing.T) {
+func TestUntrackedTombstone(t *testing.T) {
+	newSandboxRepo(t, "workshop.yaml")
+	log, _ := logger()
+	want := "'--untracked' was replaced by working state: 'changes pull' and 'changes push' move staged edits, unstaged edits, and untracked files by default; use '--paths PATH...' to move only named untracked files"
+	for _, argv := range [][]string{
+		{"changes", "pull", "--untracked"},
+		{"changes", "push", "-untracked", "docs"},
+	} {
+		err := Run(argv, fakeworkshop.New(), log)
+		if err == nil || err.Error() != want {
+			t.Fatalf("argv %v: error = %v, want %q", argv, err, want)
+		}
+	}
+}
+
+func TestChangesPathsRoundTrip(t *testing.T) {
 	newSandboxRepo(t, "workshop.yaml")
 	gitenv.CommitFile(t, ".", "README.md", "hi\n")
 	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
@@ -619,8 +649,8 @@ func TestChangesUntrackedRoundTrip(t *testing.T) {
 
 	writeFileUntracked(t, "epics/e/changes/c/SPEC.md", "host spec\n")
 	log, _ = logger()
-	if err := Run([]string{"changes", "push", "--untracked", "epics"}, fake, log); err != nil {
-		t.Fatalf("changes push --untracked: %v", err)
+	if err := Run([]string{"changes", "push", "--paths", "epics"}, fake, log); err != nil {
+		t.Fatalf("changes push --paths: %v", err)
 	}
 	p, err := sandbox.OpenProject(".")
 	if err != nil {
@@ -638,15 +668,15 @@ func TestChangesUntrackedRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	log, _ = logger()
-	err = Run([]string{"changes", "pull", "--untracked", "epics"}, fake, log)
+	err = Run([]string{"changes", "pull", "--paths", "epics"}, fake, log)
 	if err == nil || !strings.Contains(err.Error(), "exists with different content") {
 		t.Fatalf("pull without force should refuse, got: %v", err)
 	}
 
 	headBefore := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "HEAD"))
 	log, logs := logger()
-	if err := Run([]string{"changes", "pull", "fix", "--untracked", "--force", "epics"}, fake, log); err != nil {
-		t.Fatalf("changes pull --untracked --force: %v", err)
+	if err := Run([]string{"changes", "pull", "fix", "--paths", "--force", "epics"}, fake, log); err != nil {
+		t.Fatalf("changes pull --paths --force: %v", err)
 	}
 	if got := readFileUntracked(t, "epics/e/changes/c/SPEC.md"); got != "agent spec\n" {
 		t.Fatalf("host SPEC.md = %q, want agent spec", got)

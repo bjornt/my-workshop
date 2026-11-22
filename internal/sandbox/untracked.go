@@ -218,11 +218,32 @@ func (p *Project) PushUntracked(name string, opts UntrackedOptions, ws workshop.
 	if err != nil {
 		return err
 	}
+	entries, problems, err := p.hostUntrackedEntries(paths)
+	if err != nil {
+		return err
+	}
+	if len(problems) > 0 {
+		return refusal(fmt.Sprintf("untracked files were not pushed to sandbox %q:", name), problems, "Nothing was sent to the sandbox.", false)
+	}
+	if len(entries) == 0 {
+		log(fmt.Sprintf("No untracked files to push to sandbox %s.", name))
+		return nil
+	}
+	pw, err := p.readyWorkshop(name, tree, st, ws)
+	if err != nil {
+		return err
+	}
+	return p.deliverUntrackedPush(name, entries, opts.Force, pw, log)
+}
 
+// hostUntrackedEntries lists the host's untracked, non-ignored files selected
+// by paths (already cleaned by the caller) and checks them against the path
+// and mode rules, without contacting the workshop.
+func (p *Project) hostUntrackedEntries(paths []string) ([]untrackedEntry, []string, error) {
 	// List and check the host files before anything touches the workshop.
 	out, err := runGit(p.Repo, append([]string{"--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard", "--"}, paths...)...)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	var entries []untrackedEntry
 	var problems []string
@@ -236,7 +257,7 @@ func (p *Project) PushUntracked(name string, opts UntrackedOptions, ws workshop.
 		}
 		fi, err := os.Lstat(filepath.Join(p.Repo, filepath.FromSlash(rel)))
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		switch {
 		case fi.Mode()&os.ModeSymlink != 0:
@@ -251,18 +272,12 @@ func (p *Project) PushUntracked(name string, opts UntrackedOptions, ws workshop.
 			entries = append(entries, untrackedEntry{Mode: mode, Path: rel})
 		}
 	}
-	if len(problems) > 0 {
-		return refusal(fmt.Sprintf("untracked files were not pushed to sandbox %q:", name), problems, "Nothing was sent to the sandbox.", false)
-	}
-	if len(entries) == 0 {
-		log(fmt.Sprintf("No untracked files to push to sandbox %s.", name))
-		return nil
-	}
+	return entries, problems, nil
+}
 
-	pw, err := p.readyWorkshop(name, tree, st, ws)
-	if err != nil {
-		return err
-	}
+// deliverUntrackedPush builds the single-commit bundle of the already-checked
+// entries and streams it into the workshop's receive script.
+func (p *Project) deliverUntrackedPush(name string, entries []untrackedEntry, force bool, pw workshop.Workshop, log Logger) error {
 	objFmt, err := runGit(p.Repo, "rev-parse", "--show-object-format")
 	if err != nil {
 		return err
@@ -337,11 +352,11 @@ func (p *Project) PushUntracked(name string, opts UntrackedOptions, ws workshop.
 	if err != nil {
 		return err
 	}
-	force := "0"
-	if opts.Force {
-		force = "1"
+	forceArg := "0"
+	if force {
+		forceArg = "1"
 	}
-	args := []string{"sh", "-c", untrackedReceiveScript, "sh", "/project", force, objFmt}
+	args := []string{"sh", "-c", untrackedReceiveScript, "sh", "/project", forceArg, objFmt}
 	for _, e := range entries {
 		args = append(args, e.Mode, e.OID, e.Path)
 	}
@@ -383,7 +398,7 @@ func (p *Project) PushUntracked(name string, opts UntrackedOptions, ws workshop.
 			refused = append(refused, "  "+sanitize(entries[i].Path)+": is blocked by a symbolic link or non-regular file in the sandbox")
 		case "differs":
 			differs = true
-			if !opts.Force {
+			if !force {
 				refused = append(refused, "  "+sanitize(entries[i].Path)+": exists with different content")
 			}
 		}
@@ -446,26 +461,38 @@ func (p *Project) FetchUntracked(name string, opts UntrackedOptions, ws workshop
 	defer os.RemoveAll(tmp)
 
 	log(fmt.Sprintf("Bundling untracked files of sandbox %s inside its workshop", name))
-	bundlePath := filepath.Join(tmp, "untracked.bundle")
-	f, err := os.Create(bundlePath)
+	bundlePath, empty, err := p.fetchUntrackedBundle(name, pw, objFmt, paths, tmp)
 	if err != nil {
 		return err
 	}
-	bundleErr := pw.ExecTo(f, append([]string{"sh", "-c", untrackedBundleScript, "sh", "/project", objFmt}, paths...)...)
-	closeErr := f.Close()
-	if bundleErr != nil {
-		return fmt.Errorf("could not bundle untracked files in sandbox %q: %s", name, sanitize(bundleErr.Error()))
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if info, err := os.Stat(bundlePath); err != nil {
-		return err
-	} else if info.Size() == 0 {
+	if empty {
 		log(fmt.Sprintf("No untracked files to fetch from sandbox %s.", name))
 		return nil
 	}
 	return p.importUntracked(name, bundlePath, objFmt, tmp, opts.Force, log)
+}
+
+// fetchUntrackedBundle bundles the sandbox's untracked files into a scratch
+// file inside tmp. empty reports a bundle with no content.
+func (p *Project) fetchUntrackedBundle(name string, pw workshop.Workshop, objFmt string, paths []string, tmp string) (string, bool, error) {
+	bundlePath := filepath.Join(tmp, "untracked.bundle")
+	f, err := os.Create(bundlePath)
+	if err != nil {
+		return "", false, err
+	}
+	bundleErr := pw.ExecTo(f, append([]string{"sh", "-c", untrackedBundleScript, "sh", "/project", objFmt}, paths...)...)
+	closeErr := f.Close()
+	if bundleErr != nil {
+		return "", false, fmt.Errorf("could not bundle untracked files in sandbox %q: %s", name, sanitize(bundleErr.Error()))
+	}
+	if closeErr != nil {
+		return "", false, closeErr
+	}
+	info, err := os.Stat(bundlePath)
+	if err != nil {
+		return "", false, err
+	}
+	return bundlePath, info.Size() == 0, nil
 }
 
 // importUntracked verifies an untracked-file bundle in a quarantine
@@ -473,35 +500,55 @@ func (p *Project) FetchUntracked(name string, opts UntrackedOptions, ws workshop
 // against the host working tree, and then writes the accepted files. It
 // exists so crafted bundles can be tested directly.
 func (p *Project) importUntracked(name, bundlePath, objFmt, tmp string, force bool, log Logger) error {
-	// Unpack the untrusted bundle into a scratch quarantine repository with
-	// no alternates, so it must be self-contained and can never read the
-	// host's objects.
-	q := filepath.Join(tmp, "quarantine.git")
-	if _, err := runGit("", "init", "--quiet", "--bare", "--object-format="+objFmt, q); err != nil {
+	entries, states, err := p.importUntrackedEntries(name, bundlePath, objFmt, tmp, force)
+	if err != nil {
 		return err
-	}
-	if _, err := runGit(q, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", bundlePath, "+"+untrackedRef+":"+untrackedRef); err != nil {
-		return fmt.Errorf("sandbox %q sent untracked files that could not be read: %s", name, sanitize(err.Error()))
-	}
-	if _, err := runGit(q, "fsck", "--strict", "--no-dangling", "--no-progress"); err != nil {
-		return fmt.Errorf("untracked files from sandbox %q failed verification: %s", name, sanitize(err.Error()))
-	}
-	out, err := runGit(q, "ls-tree", "-r", "-z", untrackedRef)
-	if err != nil {
-		return fmt.Errorf("sandbox %q sent untracked files that could not be read: %s", name, sanitize(err.Error()))
-	}
-	entries, err := parseUntrackedTree(out)
-	if err != nil {
-		return fmt.Errorf("sandbox %q sent untracked files that could not be read: %s", name, sanitize(err.Error()))
 	}
 	if len(entries) == 0 {
 		log(fmt.Sprintf("No untracked files to fetch from sandbox %s.", name))
 		return nil
 	}
+	log(fmt.Sprintf("Fetched untracked files from sandbox %s into %s:", name, p.Repo))
+	for i, e := range entries {
+		log("  " + sanitize(e.Path) + ": " + states[i])
+	}
+	return nil
+}
+
+// importUntrackedEntries verifies an untracked-file bundle in a quarantine
+// repository without access to the host's objects, checks every entry against
+// the host working tree, and then writes the accepted files. It returns the
+// entries and the per-entry states, so a composed transfer can report them
+// under its own header. It exists so crafted bundles can be tested directly.
+func (p *Project) importUntrackedEntries(name, bundlePath, objFmt, tmp string, force bool) ([]untrackedEntry, []string, error) {
+	// Unpack the untrusted bundle into a scratch quarantine repository with
+	// no alternates, so it must be self-contained and can never read the
+	// host's objects.
+	q := filepath.Join(tmp, "quarantine.git")
+	if _, err := runGit("", "init", "--quiet", "--bare", "--object-format="+objFmt, q); err != nil {
+		return nil, nil, err
+	}
+	if _, err := runGit(q, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", bundlePath, "+"+untrackedRef+":"+untrackedRef); err != nil {
+		return nil, nil, fmt.Errorf("sandbox %q sent untracked files that could not be read: %s", name, sanitize(err.Error()))
+	}
+	if _, err := runGit(q, "fsck", "--strict", "--no-dangling", "--no-progress"); err != nil {
+		return nil, nil, fmt.Errorf("untracked files from sandbox %q failed verification: %s", name, sanitize(err.Error()))
+	}
+	out, err := runGit(q, "ls-tree", "-r", "-z", untrackedRef)
+	if err != nil {
+		return nil, nil, fmt.Errorf("sandbox %q sent untracked files that could not be read: %s", name, sanitize(err.Error()))
+	}
+	entries, err := parseUntrackedTree(out)
+	if err != nil {
+		return nil, nil, fmt.Errorf("sandbox %q sent untracked files that could not be read: %s", name, sanitize(err.Error()))
+	}
+	if len(entries) == 0 {
+		return nil, nil, nil
+	}
 
 	trackedOut, err := runGit(p.Repo, "ls-files", "-z")
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	tracked := make(map[string]bool)
 	for _, rec := range strings.Split(trackedOut, "\x00") {
@@ -525,13 +572,13 @@ func (p *Project) importUntracked(name, bundlePath, objFmt, tmp string, force bo
 			reason = "is tracked in " + p.Repo
 		default:
 			if reason, err = parentProblem(p.Repo, e.Path); err != nil {
-				return err
+				return nil, nil, err
 			}
 		}
 		if reason == "" {
 			state, reason, err = targetState(p.Repo, q, e, force)
 			if err != nil {
-				return err
+				return nil, nil, err
 			}
 		}
 		states[i] = state
@@ -543,20 +590,18 @@ func (p *Project) importUntracked(name, bundlePath, objFmt, tmp string, force bo
 		}
 	}
 	if len(problems) > 0 {
-		return refusal(fmt.Sprintf("untracked files from sandbox %q were not fetched:", name), problems, "Nothing was written to "+p.Repo+".", differs)
+		return nil, nil, refusal(fmt.Sprintf("untracked files from sandbox %q were not fetched:", name), problems, "Nothing was written to "+p.Repo+".", differs)
 	}
 
-	log(fmt.Sprintf("Fetched untracked files from sandbox %s into %s:", name, p.Repo))
 	for i, e := range entries {
 		switch states[i] {
 		case "new", "overwritten":
 			if err := writeUntracked(p.Repo, q, e); err != nil {
-				return fmt.Errorf("could not write %s in %s: %w", sanitize(e.Path), p.Repo, err)
+				return nil, nil, fmt.Errorf("could not write %s in %s: %w", sanitize(e.Path), p.Repo, err)
 			}
 		}
-		log("  " + sanitize(e.Path) + ": " + states[i])
 	}
-	return nil
+	return entries, states, nil
 }
 
 // parentProblem reports why path may not be written under repo because of

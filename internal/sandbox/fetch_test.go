@@ -454,7 +454,7 @@ func TestSandboxCommandsNeverRunHostGit(t *testing.T) {
 	plantSentinel(t, tree, sentinel)
 
 	log, _ := capture()
-	if err := p.Push("one", nil, fake, log); err != nil {
+	if err := p.Push("one", nil, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 	if _, err := os.Lstat(sentinel); !os.IsNotExist(err) {
@@ -621,7 +621,7 @@ func TestFetchRejectionNamesBaseRef(t *testing.T) {
 
 	advanceOrigin(t, "two.txt", "2\n", "two")
 	log, _ := capture()
-	if err := p.Push("one", nil, fake, log); err != nil {
+	if err := p.Push("one", nil, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 
