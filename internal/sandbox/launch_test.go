@@ -99,6 +99,19 @@ func TestLogReadyOmitsSSHWithoutHostname(t *testing.T) {
 	}
 }
 
+func TestLaunchRefusesUnbornBranch(t *testing.T) {
+	p, fake := newProject(t, false) // unborn main, nothing committed
+	log, _ := capture()
+	err := p.Launch(LaunchOptions{}, fake, log)
+	want := `branch "main" has no commits yet; make the first commit (an empty one works: git commit --allow-empty), then try again`
+	if err == nil || err.Error() != want {
+		t.Fatalf("Launch error = %v, want %q", err, want)
+	}
+	if _, statErr := os.Lstat(p.TreeDir("main")); !os.IsNotExist(statErr) {
+		t.Fatal("the refusal should not leave a clone behind")
+	}
+}
+
 func TestLaunchWarnsAboutDirtyHost(t *testing.T) {
 	t.Run("clean", func(t *testing.T) {
 		p, fake := launchProject(t, "fix-login")

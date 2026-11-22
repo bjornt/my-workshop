@@ -86,6 +86,14 @@ func (p *Project) Create(opts CreateOptions, ws workshop.Workshop, log Logger) (
 	if from == "" {
 		from = "HEAD"
 	}
+	// A branch with no commits has no base commit to clone at; fail with an
+	// actionable message instead of naming --from, which the caller may not
+	// have passed.
+	if from == "HEAD" {
+		if branch := CurrentBranch(p.Repo); branch != "" && !hasCommit(p.Repo, "HEAD") {
+			return Created{}, fmt.Errorf("branch %q has no commits yet; make the first commit (an empty one works: git commit --allow-empty), then try again", branch)
+		}
+	}
 	commit, err := resolveCommit(p.Repo, from)
 	if err != nil {
 		return Created{}, err

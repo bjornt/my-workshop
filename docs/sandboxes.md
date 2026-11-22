@@ -143,6 +143,9 @@ every launch, creating or re-entering.
   branch (no branch is recorded, so it never becomes a branch-derived default).
   It is the escape from a collision and from a detached `HEAD`, which otherwise
   refuses: `cannot launch: HEAD is detached, so no branch gives the sandbox a name; name one with 'my-workshop launch --name NAME'`.
+- A branch with no commits yet cannot be the sandbox's base, so launch
+  refuses before anything is cloned:
+  `branch "main" has no commits yet; make the first commit (an empty one works: git commit --allow-empty), then try again`.
 - A dirty host working tree is a warning, not a refusal — the clone holds
   committed content only:
 
@@ -1133,6 +1136,9 @@ sandbox is deleted.
   error): the sandbox stays registered and active. Inspect it with
   `workshop info --project PATH`, fix the cause, and remove it with
   `my-workshop sandbox delete NAME --force`.
+- **`branch "main" has no commits yet`**: the sandbox is cloned at a commit,
+  so the repository needs at least one. Make a first commit — an empty one
+  works: `git commit --allow-empty` — and launch again. Nothing was created.
 - **`changes pull` rejected: a branch does not contain the base**: inspect the
   sandbox's history from inside its workshop
   (`workshop exec --project PATH -- git -C /project log --oneline --graph --all`),
