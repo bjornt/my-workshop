@@ -455,6 +455,33 @@ func TestChangesDispatch(t *testing.T) {
 			t.Fatalf("expected the conflict error, got: %v", err)
 		}
 	})
+
+	t.Run("force and re-sign conflict", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"changes", "pull", "one", "--force", "--re-sign"}, fakeworkshop.New(), log)
+		if err == nil || err.Error() != "--force and --re-sign cannot be used together" {
+			t.Fatalf("expected the conflict error, got: %v", err)
+		}
+	})
+
+	t.Run("re-sign and no-integrate conflict", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"changes", "pull", "one", "--re-sign", "--no-integrate"}, fakeworkshop.New(), log)
+		if err == nil || err.Error() != "--re-sign and --no-integrate cannot be used together" {
+			t.Fatalf("expected the conflict error, got: %v", err)
+		}
+	})
+
+	t.Run("re-sign and paths conflict", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"changes", "pull", "one", "--re-sign", "--paths", "foo"}, fakeworkshop.New(), log)
+		if err == nil || err.Error() != "--re-sign and --paths cannot be used together" {
+			t.Fatalf("expected the conflict error, got: %v", err)
+		}
+	})
 }
 
 func TestGitTombstones(t *testing.T) {
@@ -1016,6 +1043,32 @@ func TestFormatStatusBaseRefLine(t *testing.T) {
 		return strings.Contains(l, "rebase or merge it onto host/origin/main")
 	}) {
 		t.Fatalf("branch hint should name host/origin/main, got:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func TestFormatStatusSignedTip(t *testing.T) {
+	base := strings.Repeat("a", 40)
+	signed := strings.Repeat("b", 40)
+	for _, tc := range []struct {
+		name string
+		r    sandbox.StatusReport
+		want string
+	}{
+		{"set", sandbox.StatusReport{Name: "one", Base: base, SignedTip: signed, Workshop: "Missing"}, "  Signed tip:   bbbbbbb"},
+		{"empty", sandbox.StatusReport{Name: "one", Base: base, Workshop: "Missing"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := formatStatus(tc.r)
+			if tc.want != "" {
+				if !slices.Contains(lines, tc.want) {
+					t.Fatalf("status should contain %q, got:\n%s", tc.want, strings.Join(lines, "\n"))
+				}
+			} else {
+				if slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "  Signed tip:") }) {
+					t.Fatalf("status should not contain a signed tip line, got:\n%s", strings.Join(lines, "\n"))
+				}
+			}
+		})
 	}
 }
 

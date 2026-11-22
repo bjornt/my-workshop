@@ -151,6 +151,10 @@ func formatStatus(r sandbox.StatusReport) []string {
 	}
 	lines = append(lines, field("Base:", base))
 
+	if r.SignedTip != "" {
+		lines = append(lines, field("Signed tip:", shortSHA(r.SignedTip)))
+	}
+
 	at := r.LastFetch
 	switch {
 	case at == nil:

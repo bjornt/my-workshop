@@ -52,6 +52,9 @@ type StatusReport struct {
 	// BaseFromPush is true when the base is the tip recorded by the last push
 	// of BaseRef, so a rejected branch should be rebased onto host/BaseRef.
 	BaseFromPush bool
+	// SignedTip is the branch tip recorded by 'changes pull --re-sign'; ""
+	// when no signed tip is recorded.
+	SignedTip string
 	// Workshop is Workshop's status for the sandbox ("Ready", "Stopped",
 	// "Off", ...), "Missing" when the clone directory is gone, or "Unknown"
 	// when Workshop could not report one (see WorkshopError).
@@ -118,6 +121,7 @@ func (p *Project) Status(name string, ws workshop.Workshop) (StatusReport, error
 		BaseRef:       st.BaseRef,
 		BaseRefRemote: baseRefRemote(p.Repo, st.BaseRef),
 		BaseFromPush:  st.BaseRef != "" && st.Pushed[st.BaseRef] == st.Base,
+		SignedTip:     st.SignedTip,
 	}
 	if st.LastFetch != nil {
 		lf := *st.LastFetch

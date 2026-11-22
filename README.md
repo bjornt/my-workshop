@@ -87,6 +87,7 @@ my-workshop info                                # check it: workshop, unfetched 
 my-workshop changes push                        # send host commits and working state to the sandbox
 my-workshop changes push --paths docs/specs     # copy only those untracked specs into the sandbox
 my-workshop changes pull                        # bring the sandbox's commits and working state back, verified, and fast-forward this branch
+my-workshop changes pull --re-sign              # re-create the agent's commits under your signature as they land
 my-workshop changes pull --paths                # bring only the agent's untracked notes back, verified
 git push origin fix-login                       # publish the integrated commits
 my-workshop remove                              # delete the branch's sandbox when done

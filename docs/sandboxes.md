@@ -51,7 +51,7 @@ my-workshop sandbox create [NAME] [--from REF] [--base IMAGE]
 my-workshop sandbox list
 my-workshop sandbox switch NAME
 my-workshop sandbox delete NAME [--force]
-my-workshop changes pull [NAME] [--force|--no-integrate] [--commits-only]
+my-workshop changes pull [NAME] [--force|--re-sign|--no-integrate] [--commits-only]
 my-workshop changes push [NAME [REF...]] [--force]
 my-workshop changes pull [NAME] --paths [--force] [PATH...]
 my-workshop changes push [NAME] --paths [--force] [PATH...]
@@ -459,6 +459,79 @@ integrate skipped: sandbox "fix-login" has no branch "sandbox/fix-login"
 skips the working-state step; `--commits-only` and `--paths` together are also
 a usage error (`--commits-only and --paths cannot be used together`).
 
+### Re-sign
+
+`--re-sign` re-creates the sandbox's commits with your signature and moves
+your branch to the signed tip. It is a third integrate mode: it conflicts with
+`--force` and `--no-integrate`, and has no meaning under `--paths`.
+
+The command performs the usual verified fetch, then builds the signed chain
+with host Git against your repository only. The sandbox is never invoked for
+the signing step. The signed chain preserves each commit's tree, author,
+author date, and message; the committer and committer date are yours. Every
+commit carries a valid signature from your configured key.
+
+```text
+Fetched sandbox fix-login (base de1dbfe) into refs/remotes/sandbox/fix-login/:
+  sandbox/fix-login/sandbox/fix-login: new, 2 commits since the base
+    b647084 Address edge case [author: Agent <agent@bot>] [committer: Agent <agent@bot>]
+    243a0d7 Add oauth fix [author: Agent <agent@bot>] [committer: Agent <agent@bot>]
+Re-signed 2 commits onto de1dbfe (author preserved; committer and signature yours)
+Integrated into fix-login: reset to 92b3ecf with --re-sign (was de1dbfe)
+undo with: git reset --hard de1dbfe
+```
+
+The unsigned originals stay in the fetch namespace as the audit trail.
+Re-signs are not SHA-stable: re-running on unchanged input produces a new
+signed tip. The first publish is a plain `git push origin fix-login`; after a
+later re-sign round replaces published signed commits, publish with
+`git push --force-with-lease origin fix-login`.
+
+The guard admits only the recorded base or the recorded signed tip. Anything
+else may hold your own commits and is refused:
+
+```text
+refusing to re-sign branch "fix-login": its tip 48fde31 is neither the sandbox's base nor the recorded signed tip, so moving it could discard your own commits; re-sign by hand:
+  git checkout -B re-sign sandbox/fix-login/sandbox/fix-login
+  git rebase -S --force-rebase --onto de1dbfe de1dbfe re-sign
+  git checkout fix-login && git reset --hard re-sign
+```
+
+A chain containing merge commits is refused with the manual recipe including
+`--rebase-merges`:
+
+```text
+refusing to re-sign: the chain de1dbfe..sandbox/fix-login/sandbox/fix-login contains merge commits; re-sign by hand:
+  git checkout -B re-sign sandbox/fix-login/sandbox/fix-login
+  git rebase -S --force-rebase --rebase-merges --onto de1dbfe de1dbfe re-sign
+  git checkout fix-login && git reset --hard re-sign
+```
+
+A branch already at the base reports `Integrated into fix-login: already up to
+date` and nothing moves. A branch at the previous signed tip is reset to the
+base under the same guard, and the recorded signed tip is cleared:
+
+```text
+Integrated into fix-login: reset to de1dbfe with --re-sign (was 92b3ecf)
+undo with: git reset --hard 92b3ecf
+```
+
+The preflights fail before anything is fetched:
+
+```text
+re-signing needs a signing key: set user.signingkey (and commit.gpgsign if you want your own commits signed)
+--re-sign needs the sandbox's branch checked out: HEAD is detached
+--re-sign integrates into the sandbox's branch: sandbox "oauth-fix" is not tied to a branch; pull without --re-sign and integrate by hand
+--re-sign integrates into the sandbox's branch: sandbox "fix-login" belongs to branch "fix-login", not "main"; run it from that branch or pull without --re-sign
+```
+
+Only the sandbox's **main branch** is re-signed. A stack is re-signed with the
+manual recipe bottom-up: for each branch above the signed one, run
+`git checkout -B re-sign <branch>`, `git rebase -S --force-rebase --onto
+<signed tip> <signed tip> re-sign`, then `git checkout <branch> && git reset
+--hard re-sign`. A merge-heavy chain is also manual. See
+[ADR 0008](adr/0008-changes-pull-re-sign.md).
+
 ### Working-state step
 
 When the integrate step actually integrated — fast-forwarded, reset with
@@ -828,6 +901,7 @@ Line by line:
 | `Workshop:` | `Ready, hostname HOST`; `Ready` when Workshop reports no hostname; any other Workshop status verbatim (`Stopped`, `Off`, …); `Missing` when the directory is gone; `Unknown (ERROR)` when Workshop cannot report a status. |
 | `Definition:` | `matches the trusted copy`, or `changed in the sandbox (REASON); restored from the trusted copy`. Omitted when the directory is gone. |
 | `Base:` | The trusted base commit with `(base branch REF)`, `(base ref REF)` for a remote-tracking base ref, or `(no base ref)`. |
+| `Signed tip:` | The signed tip recorded by `changes pull --re-sign`, when one exists. |
 | `Last fetch:` | `never`; `DATE UTC, passed verification`; or `DATE UTC, failed:` followed by the recorded error, indented. |
 | `HEAD:` | `BRANCH at SHORT`, `detached at SHORT`, or `BRANCH (no commits yet)`. |
 | `Working tree:` | `clean`, or `N changed or untracked path(s)` followed by up to 20 `git status --porcelain` lines and `… and M more` when there are more. |
@@ -981,6 +1055,10 @@ under the agent's control.
   verifies the untracked bundle, but the content is whatever the sandbox sent.
   Files that tools run automatically — `.envrc`, editor task files, build
   scripts — need review before you let anything execute them.
+- **Re-signing is a deliberate endorsement.** `changes pull --re-sign` moves
+  your branch only when its tip is the sandbox's recorded base or its
+  recorded signed tip; the signed chain is built with your key on the host.
+  The sandbox never holds credentials. See [ADR 0008](adr/0008-changes-pull-re-sign.md).
 - **A default `changes push` sends every untracked, non-ignored host file**
   (a default pull does the same in the other direction); both warn before an
   unscoped, non-empty push selection. Name the `PATH`s you mean to send with
@@ -1071,6 +1149,12 @@ sandbox is deleted.
   (`untracked files from sandbox … failed verification`): the sandbox sent
   Git objects that fail `fsck`. Treat the sandbox as compromised; nothing
   was written.
+- **`changes pull --re-sign` refused**: without a signing key the command
+  fails before the fetch. Set `user.signingkey` in your Git configuration.
+  The applicability refusals (detached HEAD, untied sandbox, wrong branch)
+  also fail before the fetch. After the fetch, the merge and guard refusals
+  leave the branch untouched and print the manual recipe. See
+  [ADR 0008](adr/0008-changes-pull-re-sign.md).
 - **`could not deliver untracked files to sandbox …`**: Git inside the
   workshop could not receive the files; fix the cause inside the workshop,
   then re-run. With a very large selection the argument list itself can

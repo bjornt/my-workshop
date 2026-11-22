@@ -10,6 +10,7 @@ import (
 // PullOptions selects how Pull integrates and transfers working state.
 type PullOptions struct {
 	Force       bool // reset a rewritten chain onto the sandbox tip (guarded)
+	ReSign      bool // re-create the sandbox's commits with your signature and move the branch to the signed tip (guarded)
 	NoIntegrate bool // fetch only; never move the current branch
 	CommitsOnly bool // skip the working-state step after integrating
 }
@@ -37,10 +38,22 @@ func (p *Project) Pull(name string, opts PullOptions, ws workshop.Workshop, log 
 	if err != nil {
 		return err
 	}
+	var branch string
+	if opts.ReSign {
+		branch, err = p.reSignPreflight(name, st)
+		if err != nil {
+			return err
+		}
+	}
 	if err := p.Fetch(name, ws, log); err != nil {
 		return err
 	}
-	result, err := p.integrate(name, st, opts, log)
+	var result integrateResult
+	if opts.ReSign {
+		result, err = p.reSignIntegrate(name, branch, st, opts, log)
+	} else {
+		result, err = p.integrate(name, st, opts, log)
+	}
 	if err != nil {
 		return err
 	}

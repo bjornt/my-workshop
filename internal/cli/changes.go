@@ -17,10 +17,12 @@ const changesUsage = `usage: my-workshop changes <command> [options]
 Move commits and working-tree state between this repository and a sandbox. NAME
 defaults to the current branch's sandbox, then the active sandbox.
 pull integrates the sandbox's main branch into the current branch
-(fast-forward-only; --force resets a rewritten chain).
+(fast-forward-only; --force resets a rewritten chain; --re-sign re-creates
+the sandbox's commits with your signature and moves the branch to the signed
+tip).
 
 Commands:
-  pull [NAME] [--force|--no-integrate] [--commits-only]   Fetch the sandbox's branches into refs/remotes/sandbox/NAME/ after verifying them, then fast-forward the current branch and copy the sandbox's working-tree state
+  pull [NAME] [--force|--re-sign|--no-integrate] [--commits-only]   Fetch the sandbox's branches into refs/remotes/sandbox/NAME/ after verifying them, then fast-forward the current branch and copy the sandbox's working-tree state
   pull [NAME] --paths [--force] [PATH...]                  Copy the sandbox's untracked files (default: all) into this working tree
   push [NAME [REF...]] [--force]                           Send host branches or remote-tracking refs (default: the base ref) to refs/remotes/host/ in the sandbox, then copy this working tree's staged edits, unstaged edits, and untracked files
   push [NAME] --paths [--force] [PATH...]                  Copy this working tree's untracked files (default: all) into the sandbox
@@ -102,13 +104,14 @@ func splitPaths(argv []string) (rest, paths []string, scoped bool) {
 }
 
 func runChangesPull(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
-	const usage = "usage: my-workshop changes pull [NAME] [--force|--no-integrate] [--commits-only] [--paths [--force] [PATH...]]"
+	const usage = "usage: my-workshop changes pull [NAME] [--force|--re-sign|--no-integrate] [--commits-only] [--paths [--force] [PATH...]]"
 	if err := untrackedTombstone(argv); err != nil {
 		return err
 	}
 	rest, paths, scoped := splitPaths(argv)
 	fs := flag.NewFlagSet("my-workshop changes pull", flag.ContinueOnError)
 	force := fs.Bool("force", false, "reset a rewritten chain to the sandbox tip, or overwrite existing files (with --paths)")
+	reSign := fs.Bool("re-sign", false, "re-create the sandbox's commits with your signature and move the branch to the signed tip (guarded)")
 	noIntegrate := fs.Bool("no-integrate", false, "fetch only; never move the current branch")
 	commitsOnly := fs.Bool("commits-only", false, "fetch and integrate commits only; skip the working-state step")
 	fs.Usage = func() {
@@ -125,8 +128,17 @@ func runChangesPull(argv []string, ws workshop.Workshop, log yamlconfig.Logger) 
 	if !scoped && *force && *noIntegrate {
 		return errors.New("--force and --no-integrate cannot be used together")
 	}
+	if !scoped && *force && *reSign {
+		return errors.New("--force and --re-sign cannot be used together")
+	}
+	if !scoped && *reSign && *noIntegrate {
+		return errors.New("--re-sign and --no-integrate cannot be used together")
+	}
 	if scoped && *commitsOnly {
 		return errors.New("--commits-only and --paths cannot be used together")
+	}
+	if scoped && *reSign {
+		return errors.New("--re-sign and --paths cannot be used together")
 	}
 
 	p, err := sandbox.OpenProject(".")
@@ -136,7 +148,7 @@ func runChangesPull(argv []string, ws workshop.Workshop, log yamlconfig.Logger) 
 	if scoped {
 		return p.FetchUntracked(fs.Arg(0), sandbox.UntrackedOptions{Paths: paths, Force: *force}, ws, sandbox.Logger(log))
 	}
-	return p.Pull(fs.Arg(0), sandbox.PullOptions{Force: *force, NoIntegrate: *noIntegrate, CommitsOnly: *commitsOnly}, ws, sandbox.Logger(log))
+	return p.Pull(fs.Arg(0), sandbox.PullOptions{Force: *force, ReSign: *reSign, NoIntegrate: *noIntegrate, CommitsOnly: *commitsOnly}, ws, sandbox.Logger(log))
 }
 
 func runChangesPush(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
