@@ -491,6 +491,17 @@ signed tip. The first publish is a plain `git push origin fix-login`; after a
 later re-sign round replaces published signed commits, publish with
 `git push --force-with-lease origin fix-login`.
 
+After a re-sign the sandbox's own history still holds the unsigned chain —
+`changes pull` never writes into the sandbox. To keep working in the same
+sandbox, hand the signed chain back: `my-workshop changes push` lands it
+inside as `host/fix-login` (and moves the trusted base to the signed tip),
+and the agent rebases onto it with `git rebase host/fix-login`. The rebase
+drops each unsigned original as already upstream, because the signed commit
+carries the identical change. The moved base makes the rebase mandatory: the
+next `changes pull` refuses a sandbox branch that does not contain it.
+Delaying the push is safe — the sandbox keeps working on the unsigned chain,
+and the next `--re-sign` simply signs the same content again.
+
 The guard admits only the recorded base or the recorded signed tip. Anything
 else may hold your own commits and is refused:
 
