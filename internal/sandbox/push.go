@@ -35,7 +35,7 @@ type PushOptions struct {
 // succeeds. A refused working state fails the command with nothing written in
 // the sandbox, but the commits have already been delivered.
 func (p *Project) Push(name string, refs []string, opts PushOptions, ws workshop.Workshop, log Logger) error {
-	pw, err := p.pushCommits(name, refs, ws, log)
+	name, pw, err := p.pushCommits(name, refs, ws, log)
 	if err != nil {
 		return err
 	}
@@ -51,11 +51,12 @@ func (p *Project) Push(name string, refs []string, opts PushOptions, ws workshop
 // sandbox's recorded base ref is pushed; pushing it moves the sandbox's
 // trusted base to the pushed tip. Nothing outside refs/remotes/host/* changes
 // in the sandbox, and nothing in the host repository changes. It returns the
-// ready workshop so the working-state step can reuse it.
-func (p *Project) pushCommits(name string, refs []string, ws workshop.Workshop, log Logger) (workshop.Workshop, error) {
+// ready workshop so the working-state step can reuse it, and the resolved
+// sandbox name for the step's report.
+func (p *Project) pushCommits(name string, refs []string, ws workshop.Workshop, log Logger) (string, workshop.Workshop, error) {
 	name, st, tree, err := p.openSandbox(name)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 
 	// Choose the refs before anything touches the clone. Without arguments,
@@ -63,7 +64,7 @@ func (p *Project) pushCommits(name string, refs []string, ws workshop.Workshop, 
 	// or an expression has none.
 	if len(refs) == 0 {
 		if st.BaseRef == "" {
-			return nil, fmt.Errorf("sandbox %q has no base ref because it was not created from a branch or a remote-tracking ref; name the refs to push: my-workshop changes push %s REF...", name, name)
+			return "", nil, fmt.Errorf("sandbox %q has no base ref because it was not created from a branch or a remote-tracking ref; name the refs to push: my-workshop changes push %s REF...", name, name)
 		}
 		refs = []string{st.BaseRef}
 	}
@@ -82,7 +83,7 @@ func (p *Project) pushCommits(name string, refs []string, ws workshop.Workshop, 
 	for _, arg := range refs {
 		display, full, err := classifyRef(p.Repo, arg)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		if seen[display] {
 			continue
@@ -90,7 +91,7 @@ func (p *Project) pushCommits(name string, refs []string, ws workshop.Workshop, 
 		seen[display] = true
 		tip, err := runGit(p.Repo, "rev-parse", "--verify", "--quiet", "--end-of-options", full+"^{commit}")
 		if err != nil {
-			return nil, fmt.Errorf("no branch or remote-tracking ref named %q in %s", display, p.Repo)
+			return "", nil, fmt.Errorf("no branch or remote-tracking ref named %q in %s", display, p.Repo)
 		}
 		pushRefs = append(pushRefs, pushRef{display: display, full: full, tip: strings.TrimSpace(tip)})
 		names = append(names, display)
@@ -116,7 +117,7 @@ func (p *Project) pushCommits(name string, refs []string, ws workshop.Workshop, 
 
 	pw, err := p.readyWorkshop(name, tree, st, ws)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 
 	// Exclusions: the base's parents, whose history the sandbox received at
@@ -128,17 +129,17 @@ func (p *Project) pushCommits(name string, refs []string, ws workshop.Workshop, 
 	if hasCommit(p.Repo, st.Base) {
 		parents, err := runGit(p.Repo, "rev-parse", st.Base+"^@")
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		for _, parent := range strings.Fields(parents) {
 			if !shaPattern.MatchString(parent) {
-				return nil, fmt.Errorf("the base commit %s of sandbox %q has an unexpected parent %q", shortSHA(st.Base), name, sanitize(parent))
+				return "", nil, fmt.Errorf("the base commit %s of sandbox %q has an unexpected parent %q", shortSHA(st.Base), name, sanitize(parent))
 			}
 			swallowed := false
 			for _, r := range pushRefs {
 				ok, err := isAncestor(p.Repo, r.tip, parent)
 				if err != nil {
-					return nil, err
+					return "", nil, err
 				}
 				if ok {
 					swallowed = true
@@ -153,7 +154,7 @@ func (p *Project) pushCommits(name string, refs []string, ws workshop.Workshop, 
 
 	tmp, err := p.scratchDir("push-" + name + "-")
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	defer os.RemoveAll(tmp)
 
@@ -168,7 +169,7 @@ func (p *Project) pushCommits(name string, refs []string, ws workshop.Workshop, 
 		args = append(args, exclusions...)
 	}
 	if _, err := runGit(p.Repo, args...); err != nil {
-		return nil, fmt.Errorf("could not bundle %s from %s: %w", strings.Join(names, ", "), p.Repo, err)
+		return "", nil, fmt.Errorf("could not bundle %s from %s: %w", strings.Join(names, ", "), p.Repo, err)
 	}
 
 	// The bundle flows from the trusted host repository into the workshop, so
@@ -176,7 +177,7 @@ func (p *Project) pushCommits(name string, refs []string, ws workshop.Workshop, 
 	// fetches are affected if it lies about success.
 	f, err := os.Open(bundlePath)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	refspecs := make([]string, 0, len(pushRefs))
 	for _, r := range pushRefs {
@@ -185,10 +186,10 @@ func (p *Project) pushCommits(name string, refs []string, ws workshop.Workshop, 
 	execErr := pw.ExecFrom(f, io.Discard, append([]string{"sh", "-c", receiveScript, "sh", "/project"}, refspecs...)...)
 	closeErr := f.Close()
 	if execErr != nil {
-		return nil, fmt.Errorf("could not deliver branches to sandbox %q: %s", name, sanitize(execErr.Error()))
+		return "", nil, fmt.Errorf("could not deliver branches to sandbox %q: %s", name, sanitize(execErr.Error()))
 	}
 	if closeErr != nil {
-		return nil, closeErr
+		return "", nil, closeErr
 	}
 
 	// Build the report and the new state, then save, so a save failure leaves
@@ -223,11 +224,11 @@ func (p *Project) pushCommits(name string, refs []string, ws workshop.Workshop, 
 		}
 	}
 	if err := p.save(st); err != nil {
-		return nil, err
+		return "", nil, err
 	}
 
 	for _, line := range lines {
 		log(line)
 	}
-	return pw, nil
+	return name, pw, nil
 }

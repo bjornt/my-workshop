@@ -132,7 +132,8 @@ When the branch's sandbox already exists, `launch` never re-clones: it restores
 the trusted definition if it was changed in the sandbox (logging that it did),
 starts the workshop when it is `Stopped`, re-runs the provisioning copies and
 connections, and prints the same two ready lines. A workshop that is `Off` is
-launched and provisioned from scratch.
+launched and provisioned from scratch. The dirty-tree warning below fires on
+every launch, creating or re-entering.
 
 - `--from REF` selects the start commit and records the base ref as given;
   `--base IMAGE` sets the generated definition's base. Both apply only while

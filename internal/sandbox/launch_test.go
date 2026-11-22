@@ -126,6 +126,25 @@ func TestLaunchWarnsAboutDirtyHost(t *testing.T) {
 		}
 	})
 
+	t.Run("re-entering still warns", func(t *testing.T) {
+		p, fake := launchProject(t, "fix-login")
+		log, _ := capture()
+		if err := p.Launch(LaunchOptions{}, fake, log); err != nil {
+			t.Fatalf("first Launch: %v", err)
+		}
+		if err := os.WriteFile("notes.md", []byte("n\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		log, logs := capture()
+		if err := p.Launch(LaunchOptions{}, fake, log); err != nil {
+			t.Fatalf("second Launch: %v", err)
+		}
+		want := "warning: 1 uncommitted or untracked path in " + p.Repo + " are not in the sandbox; copy them with 'my-workshop changes push [--paths PATH...]'"
+		if !slices.Contains(*logs, want) {
+			t.Fatalf("re-entering launch should log %q, got:\n%s", want, strings.Join(*logs, "\n"))
+		}
+	})
+
 	t.Run("three paths are plural", func(t *testing.T) {
 		p, fake := launchProject(t, "fix-login")
 		for _, name := range []string{"a.txt", "b.txt", "c.txt"} {

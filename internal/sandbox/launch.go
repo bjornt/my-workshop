@@ -20,7 +20,9 @@ type LaunchOptions struct {
 // the sandbox name from the branch, records the branch, and either creates the
 // sandbox (as Create does) or re-enters the existing one — restoring the
 // trusted definition, starting a Stopped workshop, and re-running the
-// provisioning copies and connections. It is idempotent.
+// provisioning copies and connections. It is idempotent. Either way a dirty
+// host working tree logs a warning, because the sandbox holds committed
+// content only.
 func (p *Project) Launch(opts LaunchOptions, ws workshop.Workshop, log Logger) error {
 	branch := CurrentBranch(p.Repo)
 	name := opts.Name
@@ -37,15 +39,8 @@ func (p *Project) Launch(opts LaunchOptions, ws workshop.Workshop, log Logger) e
 		}
 	}
 
-	if _, err := os.Lstat(p.stateDir(name)); err == nil {
-		return p.reenter(name, hostBranch, opts, ws, log)
-	}
-	return p.create(name, hostBranch, opts, ws, log)
-}
-
-// create makes the branch's sandbox, warning about uncommitted host work
-// first, and prints the ready lines.
-func (p *Project) create(name, hostBranch string, opts LaunchOptions, ws workshop.Workshop, log Logger) error {
+	// A dirty host tree is a warning on every launch, creating or
+	// re-entering: the sandbox only ever holds committed content.
 	if n := dirtyCount(p.Repo); n > 0 {
 		noun := "paths"
 		if n == 1 {
@@ -54,6 +49,14 @@ func (p *Project) create(name, hostBranch string, opts LaunchOptions, ws worksho
 		log(fmt.Sprintf("warning: %d uncommitted or untracked %s in %s are not in the sandbox; copy them with 'my-workshop changes push [--paths PATH...]'", n, noun, p.Repo))
 	}
 
+	if _, err := os.Lstat(p.stateDir(name)); err == nil {
+		return p.reenter(name, hostBranch, opts, ws, log)
+	}
+	return p.create(name, hostBranch, opts, ws, log)
+}
+
+// create makes the branch's sandbox and prints the ready lines.
+func (p *Project) create(name, hostBranch string, opts LaunchOptions, ws workshop.Workshop, log Logger) error {
 	created, err := p.Create(CreateOptions{Name: name, From: opts.From, Base: opts.Base, HostBranch: hostBranch}, ws, log)
 	if err != nil {
 		return err

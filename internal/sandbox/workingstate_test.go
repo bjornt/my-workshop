@@ -442,6 +442,31 @@ func TestPushWorkingStateByKind(t *testing.T) {
 	}
 }
 
+// A bare push resolves the sandbox by default; every report line, including
+// the working-state step's, must name the resolved sandbox.
+func TestPushDefaultResolutionNamesSandbox(t *testing.T) {
+	p, fake, _ := workingProject(t)
+	if err := os.WriteFile("notes.md", []byte("host notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	log, logs := capture()
+	if err := p.Push("", nil, PushOptions{}, fake, log); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	for _, l := range *logs {
+		if strings.Contains(l, `sandbox ""`) || strings.Contains(l, "sandbox ;") || strings.Contains(l, "sandbox :") {
+			t.Fatalf("a report line does not name the resolved sandbox: %q\nall:\n%s", l, strings.Join(*logs, "\n"))
+		}
+	}
+	if logLine(*logs, "warning: pushing every untracked, non-ignored file to sandbox one;") == "" {
+		t.Fatalf("the warning should name the resolved sandbox, got:\n%s", strings.Join(*logs, "\n"))
+	}
+	if logLine(*logs, "Pushed untracked files to sandbox one:") == "" {
+		t.Fatalf("the untracked report should name the resolved sandbox, got:\n%s", strings.Join(*logs, "\n"))
+	}
+}
+
 func TestPushWorkingStateEmptySendsNothing(t *testing.T) {
 	p, fake, tree := workingProject(t)
 	child := fake.Project(tree)
