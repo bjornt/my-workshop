@@ -69,6 +69,9 @@ type StatusReport struct {
 	// otherwise. GitError says why they are missing although it is Ready.
 	Git      *GitStatus
 	GitError string
+	// WorkingDiff is the host-vs-sandbox working-tree comparison; nil when
+	// sandbox git details are unavailable (workshop not Ready, etc.).
+	WorkingDiff *WorkingTreeDiff
 }
 
 // GitStatus is what Git inside the workshop reported. It is untrusted.
@@ -87,6 +90,20 @@ type BranchStatus struct {
 	// Unfetched counts commits not reachable from the base or any recorded
 	// fetched or pushed tip.
 	Unfetched int
+}
+
+// WorkingTreeDiff holds the host-vs-sandbox working-tree comparison.
+type WorkingTreeDiff struct {
+	HostOnly    []string        // porcelain lines from host git status
+	SandboxOnly []string        // porcelain lines from sandbox git status
+	BothDiffer  []BothDiffEntry // paths dirty on both sides
+}
+
+// BothDiffEntry is one path that is dirty on both host and sandbox.
+type BothDiffEntry struct {
+	Line      string // porcelain line (sandbox side)
+	HostNewer bool   // true when host mtime > sandbox mtime
+	AgeKnown  bool   // false when workshop not Ready or stat failed
 }
 
 var (
@@ -179,7 +196,130 @@ func (p *Project) Status(name string, ws workshop.Workshop) (StatusReport, error
 		return r, nil
 	}
 	r.Git = g
+
+	// Compare host and sandbox working trees.
+	r.WorkingDiff = p.workingTreeDiff(g, pw)
+
 	return r, nil
+}
+
+// workingTreeDiff compares host and sandbox dirty files. When g is nil
+// (workshop not Ready), it returns nil.
+func (p *Project) workingTreeDiff(g *GitStatus, pw workshop.Workshop) *WorkingTreeDiff {
+	if g == nil {
+		return nil
+	}
+	hostLines := hostDirtyFiles(p.Repo)
+	if len(hostLines) == 0 && len(g.Changes) == 0 {
+		return &WorkingTreeDiff{} // empty diff → "clean (host and sandbox)"
+	}
+	hostPaths := make(map[string]string, len(hostLines)) // path → porcelain line
+	for _, line := range hostLines {
+		hostPaths[porcelainPath(line)] = line
+	}
+	sandboxPaths := make(map[string]string, len(g.Changes))
+	for _, line := range g.Changes {
+		sandboxPaths[porcelainPath(line)] = line
+	}
+
+	var diff WorkingTreeDiff
+	for p, line := range hostPaths {
+		if _, ok := sandboxPaths[p]; ok {
+			diff.BothDiffer = append(diff.BothDiffer, BothDiffEntry{Line: sandboxPaths[p]})
+		} else {
+			diff.HostOnly = append(diff.HostOnly, line)
+		}
+	}
+	for p, line := range sandboxPaths {
+		if _, ok := hostPaths[p]; !ok {
+			diff.SandboxOnly = append(diff.SandboxOnly, line)
+		}
+	}
+	sort.Strings(diff.HostOnly)
+	sort.Strings(diff.SandboxOnly)
+
+	if len(diff.BothDiffer) > 0 && pw != nil {
+		collectBothMtimes(pw, p.Repo, diff.BothDiffer)
+	}
+	return &diff
+}
+
+// porcelainPath extracts the file path from a git status --porcelain line.
+// The first two characters are the status code (XY), followed by a space.
+// Rename lines ("R  old -> new") return the new name.
+func porcelainPath(line string) string {
+	if len(line) < 4 {
+		return line
+	}
+	rest := line[3:]
+	if idx := strings.Index(rest, " -> "); idx >= 0 {
+		return rest[idx+4:]
+	}
+	return rest
+}
+
+// hostDirtyFiles returns the host repository's dirty paths as
+// git status --porcelain lines, or nil when git cannot answer.
+func hostDirtyFiles(repo string) []string {
+	out, err := runGit(repo, "status", "--porcelain")
+	if err != nil {
+		return nil
+	}
+	var lines []string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// collectBothMtimes runs a single workshop exec to stat every path in
+// entries, then compares each sandbox mtime with the host file's mtime.
+// Entries whose stat fails on either side keep AgeKnown = false.
+func collectBothMtimes(pw workshop.Workshop, repo string, entries []BothDiffEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	// Build a shell script that stats every path.
+	var script bytes.Buffer
+	script.WriteString("set -e\n")
+	for _, e := range entries {
+		p := porcelainPath(e.Line)
+		// Single-quote the path, escaping embedded single quotes.
+		quoted := "'" + strings.ReplaceAll(p, "'", "'\\''") + "'"
+		fmt.Fprintf(&script, "if [ -f %s ]; then s=$(stat -c %%Y %s 2>/dev/null || echo -); printf '%%s %%s\\n' %s \"$s\"; fi\n", quoted, quoted, quoted)
+	}
+	var out bytes.Buffer
+	if err := pw.ExecTo(&out, "sh", "-c", script.String()); err != nil {
+		return
+	}
+	// Parse output: path epochtime.
+	m := make(map[string]int64)
+	for _, line := range strings.Split(out.String(), "\n") {
+		parts := strings.SplitN(line, " ", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		epoch, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		m[parts[0]] = epoch
+	}
+	for i := range entries {
+		p := porcelainPath(entries[i].Line)
+		sandboxEpoch, ok := m[p]
+		if !ok {
+			continue
+		}
+		hostInfo, err := os.Stat(filepath.Join(repo, p))
+		if err != nil {
+			continue
+		}
+		entries[i].AgeKnown = true
+		entries[i].HostNewer = hostInfo.ModTime().Unix() > sandboxEpoch
+	}
 }
 
 // baseRefRemote reports whether ref is a remote-tracking ref, or can no

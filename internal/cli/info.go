@@ -199,21 +199,34 @@ func formatStatus(r sandbox.StatusReport) []string {
 	}
 	lines = append(lines, field("HEAD:", head))
 
-	const maxChanges = 20
-	n := len(r.Git.Changes)
-	switch n {
-	case 0:
-		lines = append(lines, field("Working tree:", "clean"))
-	case 1:
-		lines = append(lines, field("Working tree:", "1 changed or untracked path"))
-	default:
-		lines = append(lines, field("Working tree:", fmt.Sprintf("%d changed or untracked paths", n)))
-	}
-	for _, c := range r.Git.Changes[:min(n, maxChanges)] {
-		lines = append(lines, "    "+c)
-	}
-	if n > maxChanges {
-		lines = append(lines, fmt.Sprintf("    … and %d more", n-maxChanges))
+	if r.WorkingDiff == nil {
+		// Backward-compatible: sandbox-only display when comparison unavailable.
+		const maxChanges = 20
+		n := len(r.Git.Changes)
+		switch n {
+		case 0:
+			lines = append(lines, field("Working tree:", "clean"))
+		case 1:
+			lines = append(lines, field("Working tree:", "1 changed or untracked path"))
+		default:
+			lines = append(lines, field("Working tree:", fmt.Sprintf("%d changed or untracked paths", n)))
+		}
+		for _, c := range r.Git.Changes[:min(n, maxChanges)] {
+			lines = append(lines, "    "+c)
+		}
+		if n > maxChanges {
+			lines = append(lines, fmt.Sprintf("    … and %d more", n-maxChanges))
+		}
+	} else {
+		diff := r.WorkingDiff
+		if len(diff.HostOnly) == 0 && len(diff.SandboxOnly) == 0 && len(diff.BothDiffer) == 0 {
+			lines = append(lines, field("Working tree:", "clean (host and sandbox)"))
+		} else {
+			lines = append(lines, "  Working tree:")
+			lines = append(lines, formatDiffCategory("Host", "not in sandbox", diff.HostOnly, maxChanges)...)
+			lines = append(lines, formatDiffCategory("Sandbox", "not on host", diff.SandboxOnly, maxChanges)...)
+			lines = append(lines, formatBothDiffer(diff.BothDiffer, maxChanges)...)
+		}
 	}
 
 	if len(r.Git.Branches) == 0 {
@@ -244,5 +257,85 @@ func formatStatus(r sandbox.StatusReport) []string {
 		return append(lines, field("Branches:", "unavailable: "+err.Error()))
 	}
 	lines = append(lines, strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")...)
+	return lines
+}
+
+const maxChanges = 20
+
+// formatDiffCategory formats one category of the working-tree diff.
+func formatDiffCategory(label, qualifier string, entries []string, max int) []string {
+	if len(entries) == 0 {
+		return nil
+	}
+	var lines []string
+	n := len(entries)
+	noun := "paths"
+	if n == 1 {
+		noun = "path"
+	}
+	lines = append(lines, fmt.Sprintf("    %s (%d %s %s):", label, n, noun, qualifier))
+	show := entries
+	if n > max {
+		show = entries[:max]
+	}
+	for _, e := range show {
+		lines = append(lines, "      "+e)
+	}
+	if n > max {
+		lines = append(lines, fmt.Sprintf("      … and %d more", n-max))
+	}
+	return lines
+}
+
+// formatBothDiffer formats the both-differ category of the working-tree diff.
+func formatBothDiffer(entries []sandbox.BothDiffEntry, max int) []string {
+	if len(entries) == 0 {
+		return nil
+	}
+	n := len(entries)
+	noun := "paths"
+	if n == 1 {
+		noun = "path"
+	}
+
+	// Determine the age label.
+	hostNewer, sandboxNewer, ageUnknown := 0, 0, 0
+	for _, e := range entries {
+		if !e.AgeKnown {
+			ageUnknown++
+		} else if e.HostNewer {
+			hostNewer++
+		} else {
+			sandboxNewer++
+		}
+	}
+	ageLabel := ""
+	switch {
+	case ageUnknown > 0 && hostNewer == 0 && sandboxNewer == 0:
+		ageLabel = "age unknown"
+	case ageUnknown > 0:
+		ageLabel = "ages vary"
+	default:
+		if hostNewer > 0 && sandboxNewer == 0 {
+			ageLabel = "host newer"
+		} else if sandboxNewer > 0 && hostNewer == 0 {
+			ageLabel = "sandbox newer"
+		} else {
+			ageLabel = "ages vary"
+		}
+	}
+
+	var lines []string
+	lines = append(lines, fmt.Sprintf("    Both modified (%d %s, %s):", n, noun, ageLabel))
+	show := entries
+	if n > max {
+		show = entries[:max]
+	}
+	for _, e := range show {
+		lines = append(lines, "      "+e.Line)
+	}
+	if n > max {
+		lines = append(lines, fmt.Sprintf("      … and %d more", n-max))
+	}
 	return lines
 }

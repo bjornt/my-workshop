@@ -917,9 +917,10 @@ Sandbox fix-login (active)
   Base:         1a2b3c4 (base branch main)
   Last fetch:   2026-11-06 14:03 UTC, passed verification
   HEAD:         sandbox/fix-login at e4f5a6b
-  Working tree: 2 changed or untracked paths
-     M src/login.go
-    ?? notes.md
+  Working tree:
+    Sandbox (2 paths not on host):
+       M src/login.go
+      ?? notes.md
   Branches:
     sandbox/fix-login  e4f5a6b  3 commits not fetched
     spike              0a1b2c3  nothing to fetch
@@ -937,7 +938,7 @@ Line by line:
 | `Signed tip:` | The signed tip recorded by `changes pull --re-sign`, when one exists. |
 | `Last fetch:` | `never`; `DATE UTC, passed verification`; or `DATE UTC, failed:` followed by the recorded error, indented. |
 | `HEAD:` | `BRANCH at SHORT`, `detached at SHORT`, or `BRANCH (no commits yet)`. |
-| `Working tree:` | `clean`, or `N changed or untracked path(s)` followed by up to 20 `git status --porcelain` lines and `… and M more` when there are more. |
+| `Working tree:` | `clean (host and sandbox)`, or a three-category comparison of files dirty on the host, in the sandbox, or on both sides. Each category lists up to 20 `git status --porcelain` lines. When the same path is dirty on both sides, the category includes an age indicator: `host newer`, `sandbox newer`, or `age unknown` when the workshop is not Ready or the mtime lookup fails. |
 | `Branches:` | `none`, or one row per local sandbox branch: name, short tip, and state. |
 
 Branch states:

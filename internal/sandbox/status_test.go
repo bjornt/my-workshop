@@ -523,3 +523,127 @@ func TestParseStatusOutput(t *testing.T) {
 		}
 	})
 }
+
+func TestPorcelainPath(t *testing.T) {
+	tests := []struct{ line, want string }{
+		{"?? notes.txt", "notes.txt"},
+		{" M src/main.go", "src/main.go"},
+		{"M  staged.txt", "staged.txt"},
+		{"MM both.txt", "both.txt"},
+		{" D deleted.go", "deleted.go"},
+		{"R  old.txt -> new.txt", "new.txt"},
+		{"?? path with spaces.txt", "path with spaces.txt"},
+	}
+	for _, tc := range tests {
+		got := porcelainPath(tc.line)
+		if got != tc.want {
+			t.Errorf("porcelainPath(%q) = %q, want %q", tc.line, got, tc.want)
+		}
+	}
+}
+
+func TestWorkingTreeDiffHostOnly(t *testing.T) {
+	p, fake, tree := fetchProject(t)
+	// Make the host dirty but keep the sandbox clean.
+	if err := os.WriteFile(filepath.Join(p.Repo, "host-file.txt"), []byte("host\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := p.Status("one", fake)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if r.WorkingDiff == nil {
+		t.Fatal("WorkingDiff should not be nil")
+	}
+	if len(r.WorkingDiff.HostOnly) != 1 {
+		t.Fatalf("HostOnly = %d entries, want 1", len(r.WorkingDiff.HostOnly))
+	}
+	if !strings.Contains(r.WorkingDiff.HostOnly[0], "host-file.txt") {
+		t.Fatalf("HostOnly[0] = %q, want host-file.txt", r.WorkingDiff.HostOnly[0])
+	}
+	if len(r.WorkingDiff.SandboxOnly) != 0 {
+		t.Fatalf("SandboxOnly should be empty, got %d", len(r.WorkingDiff.SandboxOnly))
+	}
+	if len(r.WorkingDiff.BothDiffer) != 0 {
+		t.Fatalf("BothDiffer should be empty, got %d", len(r.WorkingDiff.BothDiffer))
+	}
+	_ = tree
+}
+
+func TestWorkingTreeDiffSandboxOnly(t *testing.T) {
+	p, fake, tree := fetchProject(t)
+	// Make the sandbox dirty but keep the host clean.
+	if err := os.WriteFile(filepath.Join(tree, "sandbox-file.txt"), []byte("sb\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := p.Status("one", fake)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if r.WorkingDiff == nil {
+		t.Fatal("WorkingDiff should not be nil")
+	}
+	if len(r.WorkingDiff.HostOnly) != 0 {
+		t.Fatalf("HostOnly should be empty, got %d", len(r.WorkingDiff.HostOnly))
+	}
+	if len(r.WorkingDiff.SandboxOnly) != 1 {
+		t.Fatalf("SandboxOnly = %d entries, want 1", len(r.WorkingDiff.SandboxOnly))
+	}
+	if !strings.Contains(r.WorkingDiff.SandboxOnly[0], "sandbox-file.txt") {
+		t.Fatalf("SandboxOnly[0] = %q, want sandbox-file.txt", r.WorkingDiff.SandboxOnly[0])
+	}
+	if len(r.WorkingDiff.BothDiffer) != 0 {
+		t.Fatalf("BothDiffer should be empty, got %d", len(r.WorkingDiff.BothDiffer))
+	}
+}
+
+func TestWorkingTreeDiffBothDiffer(t *testing.T) {
+	p, fake, tree := fetchProject(t)
+	// Make the same file dirty on both host and sandbox.
+	hostPath := filepath.Join(p.Repo, "shared.txt")
+	sbPath := filepath.Join(tree, "shared.txt")
+	if err := os.WriteFile(hostPath, []byte("host\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sbPath, []byte("sandbox\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := p.Status("one", fake)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if r.WorkingDiff == nil {
+		t.Fatal("WorkingDiff should not be nil")
+	}
+	if len(r.WorkingDiff.BothDiffer) != 1 {
+		t.Fatalf("BothDiffer = %d entries, want 1", len(r.WorkingDiff.BothDiffer))
+	}
+	if !strings.Contains(r.WorkingDiff.BothDiffer[0].Line, "shared.txt") {
+		t.Fatalf("BothDiffer[0].Line = %q, want shared.txt", r.WorkingDiff.BothDiffer[0].Line)
+	}
+	// Host file was written first, sandbox second — sandbox should be newer.
+	if !r.WorkingDiff.BothDiffer[0].AgeKnown {
+		t.Fatal("AgeKnown should be true")
+	}
+	if r.WorkingDiff.BothDiffer[0].HostNewer {
+		t.Fatal("sandbox should be newer than host")
+	}
+}
+
+func TestWorkingTreeDiffClean(t *testing.T) {
+	p, fake, _ := fetchProject(t)
+
+	r, err := p.Status("one", fake)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if r.WorkingDiff == nil {
+		t.Fatal("WorkingDiff should not be nil for a Ready workshop")
+	}
+	if len(r.WorkingDiff.HostOnly) != 0 || len(r.WorkingDiff.SandboxOnly) != 0 || len(r.WorkingDiff.BothDiffer) != 0 {
+		t.Fatalf("WorkingDiff should be empty for clean trees, got %+v", r.WorkingDiff)
+	}
+}

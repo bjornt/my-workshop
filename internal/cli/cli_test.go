@@ -922,8 +922,9 @@ func TestInfoEndToEnd(t *testing.T) {
 		"  Definition:   matches the trusted copy",
 		"  Base:         " + short + " (base branch main)",
 		"  Last fetch:   never",
-		"  Working tree: 1 changed or untracked path",
-		"    ?? notes.txt",
+		"  Working tree:",
+		"    Sandbox (1 path not on host):",
+		"      ?? notes.txt",
 	} {
 		if !slices.Contains(first, want) {
 			t.Fatalf("status should log %q exactly, got:\n%s", want, strings.Join(first, "\n"))
