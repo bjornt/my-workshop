@@ -39,6 +39,16 @@ func (p *Project) Launch(opts LaunchOptions, ws workshop.Workshop, log Logger) e
 		}
 	}
 
+	if _, err := os.Lstat(p.stateDir(name)); err == nil {
+		if err := p.reenter(name, hostBranch, opts, ws, log); err != nil {
+			return err
+		}
+	} else {
+		if err := p.create(name, hostBranch, opts, ws, log); err != nil {
+			return err
+		}
+	}
+
 	// A dirty host tree is a warning on every launch, creating or
 	// re-entering: the sandbox only ever holds committed content.
 	if n := dirtyCount(p.Repo); n > 0 {
@@ -48,11 +58,7 @@ func (p *Project) Launch(opts LaunchOptions, ws workshop.Workshop, log Logger) e
 		}
 		log(fmt.Sprintf("warning: %d uncommitted or untracked %s in %s are not in the sandbox; copy them with 'my-workshop changes push [--paths PATH...]'", n, noun, p.Repo))
 	}
-
-	if _, err := os.Lstat(p.stateDir(name)); err == nil {
-		return p.reenter(name, hostBranch, opts, ws, log)
-	}
-	return p.create(name, hostBranch, opts, ws, log)
+	return nil
 }
 
 // create makes the branch's sandbox and prints the ready lines.
