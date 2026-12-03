@@ -131,6 +131,8 @@ func Run(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
 			return runInfo(argv[1:], backend, log)
 		case "remove":
 			return runRemove(argv[1:], backend, log)
+		case "list":
+			return runList(argv[1:], backend, log)
 		case "sandbox":
 			return runSandbox(argv[1:], backend, log)
 		case "changes":

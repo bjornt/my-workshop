@@ -235,6 +235,40 @@ func (p *Project) List(ws workshop.Workshop) ([]Entry, error) {
 	return entries, nil
 }
 
+// RunningEntry is one sandbox in a ListRunning result.
+type RunningEntry struct {
+	Name     string
+	Hostname string // "-" when unavailable
+	Path     string
+}
+
+// ListRunning returns every sandbox whose workshop is Ready, sorted by name,
+// with its hostname and clone path.
+func (p *Project) ListRunning(ws workshop.Workshop) ([]RunningEntry, error) {
+	entries, err := p.List(ws)
+	if err != nil {
+		return nil, err
+	}
+	var running []RunningEntry
+	for _, e := range entries {
+		if e.Status != "Ready" {
+			continue
+		}
+		hostname := "-"
+		if info, ok := ws.ForProject(e.Path).Info(); ok {
+			if h := workshop.ParseHostname(info); h != "" {
+				hostname = h
+			}
+		}
+		running = append(running, RunningEntry{
+			Name:     e.Name,
+			Hostname: hostname,
+			Path:     e.Path,
+		})
+	}
+	return running, nil
+}
+
 // Switch makes name the active sandbox. It starts, stops, or checks out
 // nothing.
 func (p *Project) Switch(name string) error {

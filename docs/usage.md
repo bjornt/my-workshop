@@ -68,14 +68,14 @@ status 0. Git failures and hostname lookup failures are not reliably reflected
 in that exit status; see below.
 
 The first argument selects a command instead of a YAML path: the porcelain
-`launch`, `shell`, `info`, `remove` ([sandboxes](sandboxes.md)), the `sandbox`
+`launch`, `shell`, `info`, `list`, `remove` ([sandboxes](sandboxes.md)), the `sandbox`
 command family, and the `changes pull`/`changes push` family. `status` is
 reserved as well, but fails with a pointer to `info`
 (`'my-workshop status' was replaced by 'my-workshop info'`), and `git` is
 reserved too, but fails with a pointer to `changes`
 (`'my-workshop git' was replaced by 'my-workshop changes'; use 'changes pull'
 and 'changes push'`). A workshop YAML literally named `sandbox`, `changes`,
-`git`, `launch`, `shell`, `info`, `remove`, or `status` must be written as
+`git`, `launch`, `list`, `shell`, `info`, `remove`, or `status` must be written as
 `./sandbox`, `./changes`, `./git`, `./launch`, and so on.
 
 ## Selecting the YAML

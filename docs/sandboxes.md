@@ -41,6 +41,7 @@ The porcelain derives its sandbox from the branch you are on:
 my-workshop launch [--from REF] [--base IMAGE] [--name NAME]
 my-workshop shell [NAME]
 my-workshop info [NAME|--all]
+my-workshop list [--verbose]
 my-workshop remove [NAME] [--force]
 ```
 
@@ -196,6 +197,25 @@ No workshop for branch "fix-login".
 
 `--all` and a `NAME` together are a usage error
 (`usage: my-workshop info [NAME|--all]`).
+
+### List
+
+`my-workshop list [--verbose]` prints a table of every Ready workshop in the
+repository — the workshops that are currently running and reachable:
+
+```console
+$ my-workshop list
+  NAME       HOSTNAME
+  fix-login  dev.app-fix-login.wp
+  oauth-fix  dev.app-oauth-fix.wp
+```
+
+Stopped, Missing, and Unknown workshops are omitted. When no workshops are
+running it prints `No running workshops.` (exit status 0). `--verbose` /
+`-v` adds a PATH column with the clone directory of each workshop.
+
+Use [`info --all`](#info) for the full inventory including stopped workshops,
+and `info NAME` for the detailed status of one sandbox.
 
 ### Remove
 

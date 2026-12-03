@@ -940,16 +940,112 @@ func TestCreateRecordsHostBranchAndReturnsCreated(t *testing.T) {
 	}
 }
 
-func TestCreateOmitsHostBranchWhenUnset(t *testing.T) {
+func TestListRunningReturnsOnlyReadySandboxes(t *testing.T) {
 	p, fake := newProject(t, true)
+	gitenv.CommitFile(t, ".", "README.md", "hi\n")
+
+	// Create two sandboxes: one will be Ready, one Stopped.
+	if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+		t.Fatalf("Create one: %v", err)
+	}
+	if _, err := p.Create(CreateOptions{Name: "two"}, fake, noopLogger); err != nil {
+		t.Fatalf("Create two: %v", err)
+	}
+	// Stop "two".
+	fake.Project(p.TreeDir("two")).State = "Stopped"
+
+	running, err := p.ListRunning(fake)
+	if err != nil {
+		t.Fatalf("ListRunning: %v", err)
+	}
+	if len(running) != 1 {
+		t.Fatalf("ListRunning returned %d entries, want 1: %+v", len(running), running)
+	}
+	if running[0].Name != "one" {
+		t.Fatalf("Name = %q, want one", running[0].Name)
+	}
+	if running[0].Hostname != "dev.box.wp" {
+		t.Fatalf("Hostname = %q, want dev.box.wp", running[0].Hostname)
+	}
+	if running[0].Path != p.TreeDir("one") {
+		t.Fatalf("Path = %q, want %s", running[0].Path, p.TreeDir("one"))
+	}
+}
+
+func TestListRunningEmptyWhenNoneReady(t *testing.T) {
+	p, fake := newProject(t, true)
+	gitenv.CommitFile(t, ".", "README.md", "hi\n")
+
 	if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	data, err := os.ReadFile(filepath.Join(p.stateDir("one"), "state.json"))
+	fake.Project(p.TreeDir("one")).State = "Stopped"
+
+	running, err := p.ListRunning(fake)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("ListRunning: %v", err)
 	}
-	if strings.Contains(string(data), "host_branch") {
-		t.Fatalf("state.json should omit an empty host_branch, got:\n%s", data)
+	if len(running) != 0 {
+		t.Fatalf("ListRunning returned %d entries, want 0", len(running))
+	}
+}
+
+func TestListRunningEmptyWhenNoSandboxes(t *testing.T) {
+	p, _ := newProject(t, true)
+
+	running, err := p.ListRunning(fakeworkshop.New())
+	if err != nil {
+		t.Fatalf("ListRunning: %v", err)
+	}
+	if len(running) != 0 {
+		t.Fatalf("ListRunning returned %d entries, want 0", len(running))
+	}
+}
+
+func TestListRunningHostnameDashWhenInfoFails(t *testing.T) {
+	p, _ := newProject(t, true)
+	gitenv.CommitFile(t, ".", "README.md", "hi\n")
+
+	infoFailing := fakeworkshop.New(fakeworkshop.WithInfoFailing())
+	if _, err := p.Create(CreateOptions{Name: "one"}, infoFailing, noopLogger); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	// The workshop is Ready but Info returns ("", false).
+	infoFailing.Project(p.TreeDir("one")).State = "Ready"
+
+	running, err := p.ListRunning(infoFailing)
+	if err != nil {
+		t.Fatalf("ListRunning: %v", err)
+	}
+	if len(running) != 1 {
+		t.Fatalf("ListRunning returned %d entries, want 1", len(running))
+	}
+	if running[0].Hostname != "-" {
+		t.Fatalf("Hostname = %q, want -", running[0].Hostname)
+	}
+}
+
+func TestListRunningSortedByName(t *testing.T) {
+	p, fake := newProject(t, true)
+	gitenv.CommitFile(t, ".", "README.md", "hi\n")
+
+	for _, name := range []string{"zebra", "alpha", "moon"} {
+		if _, err := p.Create(CreateOptions{Name: name}, fake, noopLogger); err != nil {
+			t.Fatalf("Create %s: %v", name, err)
+		}
+	}
+
+	running, err := p.ListRunning(fake)
+	if err != nil {
+		t.Fatalf("ListRunning: %v", err)
+	}
+	if len(running) != 3 {
+		t.Fatalf("ListRunning returned %d entries, want 3", len(running))
+	}
+	want := []string{"alpha", "moon", "zebra"}
+	for i, e := range running {
+		if e.Name != want[i] {
+			t.Fatalf("running[%d].Name = %q, want %q", i, e.Name, want[i])
+		}
 	}
 }

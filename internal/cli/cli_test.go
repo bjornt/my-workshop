@@ -1136,3 +1136,154 @@ func TestInfoArgumentChecks(t *testing.T) {
 		}
 	})
 }
+
+func TestListCommand(t *testing.T) {
+	t.Run("shows ready workshops", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		gitenv.CommitFile(t, ".", "README.md", "hi\n")
+		fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
+
+		log, _ := logger()
+		if err := Run([]string{"sandbox", "create", "one"}, fake, log); err != nil {
+			t.Fatalf("sandbox create: %v", err)
+		}
+		if err := Run([]string{"sandbox", "create", "two"}, fake, log); err != nil {
+			t.Fatalf("sandbox create: %v", err)
+		}
+		// Stop "two".
+		p, err := sandbox.OpenProject(".")
+		if err != nil {
+			t.Fatalf("OpenProject: %v", err)
+		}
+		fake.Project(p.TreeDir("two")).State = "Stopped"
+
+		log, logs := logger()
+		if err := Run([]string{"list"}, fake, log); err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		all := logs()
+		if !slices.ContainsFunc(all, func(l string) bool {
+			return strings.Contains(l, "NAME") && strings.Contains(l, "HOSTNAME")
+		}) {
+			t.Fatalf("list should print the header, got:\n%s", strings.Join(all, "\n"))
+		}
+		found := false
+		for _, l := range all {
+			if strings.HasPrefix(l, "  one") && strings.Contains(l, "dev.box.wp") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("list should include one with hostname, got:\n%s", strings.Join(all, "\n"))
+		}
+		for _, l := range all {
+			if strings.HasPrefix(l, "  two") {
+				t.Fatalf("list should not include stopped two, got:\n%s", strings.Join(all, "\n"))
+			}
+		}
+	})
+
+	t.Run("empty when no workshops running", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		fake := fakeworkshop.New()
+
+		log, logs := logger()
+		if err := Run([]string{"list"}, fake, log); err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		if !slices.Contains(logs(), "No running workshops.") {
+			t.Fatalf("list should say no running workshops, got:\n%s", strings.Join(logs(), "\n"))
+		}
+	})
+
+	t.Run("verbose includes path column", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		gitenv.CommitFile(t, ".", "README.md", "hi\n")
+		fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
+
+		log, _ := logger()
+		if err := Run([]string{"sandbox", "create", "one"}, fake, log); err != nil {
+			t.Fatalf("sandbox create: %v", err)
+		}
+
+		log, logs := logger()
+		if err := Run([]string{"list", "--verbose"}, fake, log); err != nil {
+			t.Fatalf("list --verbose: %v", err)
+		}
+		all := logs()
+		if !slices.ContainsFunc(all, func(l string) bool {
+			return strings.Contains(l, "NAME") && strings.Contains(l, "HOSTNAME") && strings.Contains(l, "PATH")
+		}) {
+			t.Fatalf("list --verbose should print the three-column header, got:\n%s", strings.Join(all, "\n"))
+		}
+		p, err := sandbox.OpenProject(".")
+		if err != nil {
+			t.Fatalf("OpenProject: %v", err)
+		}
+		found := false
+		for _, l := range all {
+			if strings.HasPrefix(l, "  one") && strings.Contains(l, p.TreeDir("one")) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("list --verbose should include the path, got:\n%s", strings.Join(all, "\n"))
+		}
+	})
+
+	t.Run("-v is an alias for --verbose", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		gitenv.CommitFile(t, ".", "README.md", "hi\n")
+		fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
+
+		log, _ := logger()
+		if err := Run([]string{"sandbox", "create", "one"}, fake, log); err != nil {
+			t.Fatalf("sandbox create: %v", err)
+		}
+
+		log, logs := logger()
+		if err := Run([]string{"list", "-v"}, fake, log); err != nil {
+			t.Fatalf("list -v: %v", err)
+		}
+		all := logs()
+		if !slices.ContainsFunc(all, func(l string) bool {
+			return strings.Contains(l, "NAME") && strings.Contains(l, "HOSTNAME") && strings.Contains(l, "PATH")
+		}) {
+			t.Fatalf("list -v should print the three-column header, got:\n%s", strings.Join(all, "\n"))
+		}
+	})
+
+	t.Run("--help prints usage", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		if err := Run([]string{"list", "--help"}, fakeworkshop.New(), log); err != nil {
+			t.Fatalf("list --help: %v", err)
+		}
+	})
+
+	t.Run("extra arguments fail", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"list", "extra"}, fakeworkshop.New(), log)
+		if err == nil || err.Error() != "usage: my-workshop list [--verbose]" {
+			t.Fatalf("expected usage error, got: %v", err)
+		}
+	})
+
+	t.Run("outside a repository fails", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("XDG_DATA_HOME", t.TempDir())
+		t.Setenv("HOME", t.TempDir())
+		old, _ := os.Getwd()
+		os.Chdir(dir)
+		t.Cleanup(func() { os.Chdir(old) })
+
+		log, _ := logger()
+		err := Run([]string{"list"}, fakeworkshop.New(), log)
+		if err == nil || !strings.Contains(err.Error(), "must be run inside a git repository") {
+			t.Fatalf("expected repository error, got: %v", err)
+		}
+	})
+}
