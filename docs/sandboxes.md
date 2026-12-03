@@ -81,16 +81,14 @@ a bare `changes pull`/`changes push` resolve the sandbox in this order:
 
 1. the sandbox derived from the current branch — a name match whose recorded
    branch is the current branch or is unrecorded;
-2. the active sandbox (the pointer the plumbing sets on create/switch), so
-   reviewing another branch's sandbox still works while you sit on `main`. Every
-   command names the sandbox it acted on, so a fallthrough is visible;
-3. otherwise an error naming the situation and what exists:
+2. otherwise an error naming the situation and what exists:
 
    ```text
-   no sandbox for branch "fix-login" and no active sandbox; launch one with 'my-workshop launch' or name one: oauth-fix, spike
+   no sandbox for branch "fix-login"; launch one with 'my-workshop launch' or name one: oauth-fix, spike
    ```
 
-   On a detached `HEAD` step 1 does not apply; the error is
+   On a detached `HEAD` step 1 does not apply; commands fall to the active
+   sandbox, then to the error:
    `no active sandbox; launch one with 'my-workshop launch --name NAME' or name one: oauth-fix, spike`.
    When no sandboxes exist at all, the `or name one: …` part is omitted.
 

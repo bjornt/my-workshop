@@ -161,9 +161,10 @@ func (p *Project) trustedDefinition(name string) string {
 func BranchSandboxName(branch string) string { return slug(branch) }
 
 // ResolveName returns name, or the sandbox to act on by default: the sandbox
-// derived from the current branch, then the active sandbox. A sandbox
-// recorded for a different branch never matches the branch-derived name. It
-// does not validate the name: load reports unknown names.
+// derived from the current branch, or (only when detached from any branch)
+// the active sandbox. A sandbox recorded for a different branch never matches
+// the branch-derived name. It does not validate the name: load reports
+// unknown names.
 func (p *Project) ResolveName(name string) (string, error) {
 	if name != "" {
 		return name, nil
@@ -174,7 +175,17 @@ func (p *Project) ResolveName(name string) (string, error) {
 		if st, err := p.load(derived); err == nil && (st.HostBranch == "" || st.HostBranch == branch) {
 			return derived, nil
 		}
+		names, err := p.names()
+		if err != nil {
+			return "", err
+		}
+		suffix := ""
+		if len(names) > 0 {
+			suffix = " or name one: " + strings.Join(names, ", ")
+		}
+		return "", fmt.Errorf("no sandbox for branch %q; launch one with 'my-workshop launch'%s", branch, suffix)
 	}
+	// Detached HEAD: the active pointer is the fallback.
 	active, err := p.active()
 	if err != nil {
 		return "", err
@@ -190,10 +201,7 @@ func (p *Project) ResolveName(name string) (string, error) {
 	if len(names) > 0 {
 		suffix = " or name one: " + strings.Join(names, ", ")
 	}
-	if branch == "" {
-		return "", errors.New("no active sandbox; launch one with 'my-workshop launch --name NAME'" + suffix)
-	}
-	return "", fmt.Errorf("no sandbox for branch %q and no active sandbox; launch one with 'my-workshop launch'%s", branch, suffix)
+	return "", errors.New("no active sandbox; launch one with 'my-workshop launch --name NAME'" + suffix)
 }
 
 // load returns the recorded state for a sandbox.

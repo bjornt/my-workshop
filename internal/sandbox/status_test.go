@@ -25,7 +25,7 @@ func TestStatusCleanSandbox(t *testing.T) {
 		t.Fatalf("read state: %v", err)
 	}
 
-	r, err := p.Status("", fake)
+	r, err := p.Status("one", fake)
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
@@ -421,7 +421,7 @@ func TestStatusNameResolution(t *testing.T) {
 		t.Fatalf("setActive: %v", err)
 	}
 	_, err = p.Status("", fake)
-	want := `no sandbox for branch "main" and no active sandbox; launch one with 'my-workshop launch' or name one: one`
+	want := `no sandbox for branch "main"; launch one with 'my-workshop launch' or name one: one`
 	if err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
 	}

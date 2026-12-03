@@ -8,7 +8,7 @@ import (
 )
 
 // Shell enters the named sandbox — or the resolved default when name is ""
-// (the current branch's sandbox, then the active one) — restoring the trusted
+// (the current branch's sandbox, or the active one when detached) — restoring the trusted
 // definition when it changed, starting a Stopped workshop, and handing the
 // terminal to `workshop shell` with the process's standard streams attached.
 func (p *Project) Shell(name string, ws workshop.Workshop, log Logger) error {

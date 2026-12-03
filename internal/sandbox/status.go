@@ -95,7 +95,7 @@ var (
 )
 
 // Status reports on the named sandbox, or the resolved default when name is
-// "" (the current branch's sandbox, then the active one).
+// "" (the current branch's sandbox, or the active one when detached).
 // It never runs Git on the host against the clone: Git details come from
 // inside a Ready workshop. A definition that differs from the trusted copy
 // is restored before any Workshop command runs.

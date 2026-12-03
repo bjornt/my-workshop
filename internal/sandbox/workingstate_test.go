@@ -451,7 +451,7 @@ func TestPushDefaultResolutionNamesSandbox(t *testing.T) {
 	}
 
 	log, logs := capture()
-	if err := p.Push("", nil, PushOptions{}, fake, log); err != nil {
+	if err := p.Push("one", nil, PushOptions{}, fake, log); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 	for _, l := range *logs {

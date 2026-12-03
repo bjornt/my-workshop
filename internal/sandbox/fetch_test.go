@@ -177,20 +177,21 @@ func TestFetchImportsBranchesAndLeavesHostUntouched(t *testing.T) {
 	assertTmpEmpty(t, p)
 }
 
-func TestFetchUsesActiveSandboxByDefault(t *testing.T) {
+func TestFetchDefaultResolutionErrorsWhenBranchHasNoSandbox(t *testing.T) {
 	p, fake, tree := fetchProject(t)
 	agentCommit(t, tree, "a.txt", "a\n", "a")
 
-	if err := p.Fetch("", fake, noopLogger); err != nil {
-		t.Fatalf("Fetch with active sandbox: %v", err)
-	}
-	if err := p.setActive(""); err != nil {
-		t.Fatalf("setActive: %v", err)
-	}
+	// The sandbox is named "one" but we're on branch "main"; Fetch("")
+	// derives "main" which has no sandbox.
 	err := p.Fetch("", fake, noopLogger)
-	want := `no sandbox for branch "main" and no active sandbox; launch one with 'my-workshop launch' or name one: one`
+	want := `no sandbox for branch "main"; launch one with 'my-workshop launch' or name one: one`
 	if err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
+	}
+
+	// Explicit naming still works.
+	if err := p.Fetch("one", fake, noopLogger); err != nil {
+		t.Fatalf("Fetch one: %v", err)
 	}
 }
 

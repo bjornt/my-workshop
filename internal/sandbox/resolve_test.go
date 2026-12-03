@@ -102,16 +102,19 @@ func TestResolveName(t *testing.T) {
 		}
 	})
 
-	t.Run("active pointer is the fallback", func(t *testing.T) {
+	t.Run("active pointer is not consulted when on a branch", func(t *testing.T) {
 		p, _ := newProject(t, true)
 		onBranch(t, "fix-login")
 		recordSandbox(t, p, "review", "")
 		if err := p.setActive("review"); err != nil {
 			t.Fatal(err)
 		}
-		got, err := p.ResolveName("")
-		if err != nil || got != "review" {
-			t.Fatalf("ResolveName(\"\") = %q, %v; want review", got, err)
+		_, err := p.ResolveName("")
+		if err == nil {
+			t.Fatalf("ResolveName(\"\") = _, nil; want an error")
+		}
+		if !strings.Contains(err.Error(), `no sandbox for branch "fix-login"`) {
+			t.Fatalf("error = %v, want the branch message", err)
 		}
 	})
 }
@@ -123,7 +126,7 @@ func TestResolveNameErrors(t *testing.T) {
 		recordSandbox(t, p, "spike", "")
 		recordSandbox(t, p, "oauth-fix", "")
 		_, err := p.ResolveName("")
-		want := `no sandbox for branch "fix-login" and no active sandbox; launch one with 'my-workshop launch' or name one: oauth-fix, spike`
+		want := `no sandbox for branch "fix-login"; launch one with 'my-workshop launch' or name one: oauth-fix, spike`
 		if err == nil || err.Error() != want {
 			t.Fatalf("error = %v, want %q", err, want)
 		}
@@ -133,7 +136,7 @@ func TestResolveNameErrors(t *testing.T) {
 		p, _ := newProject(t, true)
 		onBranch(t, "fix-login")
 		_, err := p.ResolveName("")
-		want := `no sandbox for branch "fix-login" and no active sandbox; launch one with 'my-workshop launch'`
+		want := `no sandbox for branch "fix-login"; launch one with 'my-workshop launch'`
 		if err == nil || err.Error() != want {
 			t.Fatalf("error = %v, want %q", err, want)
 		}

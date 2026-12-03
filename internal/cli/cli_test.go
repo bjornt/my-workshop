@@ -564,7 +564,7 @@ func TestChangesPushEndToEnd(t *testing.T) {
 
 	gitenv.CommitFile(t, ".", "host.txt", "host\n")
 	log, logs := logger()
-	if err := Run([]string{"changes", "push"}, fake, log); err != nil {
+	if err := Run([]string{"changes", "push", "fix"}, fake, log); err != nil {
 		t.Fatalf("changes push: %v", err)
 	}
 	if !slices.ContainsFunc(logs(), func(l string) bool { return strings.HasPrefix(l, "Pushed to sandbox fix") }) {
@@ -599,7 +599,7 @@ func TestChangesPathsAndTombstoneChecks(t *testing.T) {
 		}
 		gitenv.CommitFile(t, ".", "host.txt", "host\n")
 		log, _ = logger()
-		if err := Run([]string{"changes", "push", "--force"}, fake, log); err != nil {
+		if err := Run([]string{"changes", "push", "fix", "--force"}, fake, log); err != nil {
 			t.Fatalf("--force without --paths should be a full push: %v", err)
 		}
 	})
@@ -676,7 +676,7 @@ func TestChangesPathsRoundTrip(t *testing.T) {
 
 	writeFileUntracked(t, "epics/e/changes/c/SPEC.md", "host spec\n")
 	log, _ = logger()
-	if err := Run([]string{"changes", "push", "--paths", "epics"}, fake, log); err != nil {
+	if err := Run([]string{"changes", "push", "fix", "--paths", "epics"}, fake, log); err != nil {
 		t.Fatalf("changes push --paths: %v", err)
 	}
 	p, err := sandbox.OpenProject(".")
@@ -695,7 +695,7 @@ func TestChangesPathsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	log, _ = logger()
-	err = Run([]string{"changes", "pull", "--paths", "epics"}, fake, log)
+	err = Run([]string{"changes", "pull", "fix", "--paths", "epics"}, fake, log)
 	if err == nil || !strings.Contains(err.Error(), "exists with different content") {
 		t.Fatalf("pull without force should refuse, got: %v", err)
 	}
@@ -910,7 +910,7 @@ func TestInfoEndToEnd(t *testing.T) {
 	}
 
 	log, logs := logger()
-	if err := Run([]string{"info"}, fake, log); err != nil {
+	if err := Run([]string{"info", "fix"}, fake, log); err != nil {
 		t.Fatalf("info: %v", err)
 	}
 	first := logs()
@@ -971,12 +971,12 @@ func TestInfoReportsFailedFetchAndStoppedWorkshop(t *testing.T) {
 	gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-m", "x")
 
 	log, _ = logger()
-	if err := Run([]string{"changes", "pull"}, fake, log); err == nil {
+	if err := Run([]string{"changes", "pull", "fix"}, fake, log); err == nil {
 		t.Fatal("changes pull should fail")
 	}
 
 	log, logs := logger()
-	if err := Run([]string{"info"}, fake, log); err != nil {
+	if err := Run([]string{"info", "fix"}, fake, log); err != nil {
 		t.Fatalf("info: %v", err)
 	}
 	all := logs()
@@ -995,7 +995,7 @@ func TestInfoReportsFailedFetchAndStoppedWorkshop(t *testing.T) {
 
 	fake.Project(tree).State = "Stopped"
 	log, logs = logger()
-	if err := Run([]string{"info"}, fake, log); err != nil {
+	if err := Run([]string{"info", "fix"}, fake, log); err != nil {
 		t.Fatalf("info: %v", err)
 	}
 	want := "  Git:          not available while the workshop is Stopped; start it with 'workshop start --project " + tree + "'"

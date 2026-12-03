@@ -88,21 +88,6 @@ func TestShellNoSandboxOnBranch(t *testing.T) {
 	}
 }
 
-func TestShellFallsBackToTheActiveSandbox(t *testing.T) {
-	p, fake := launchProject(t, "")
-	if _, err := p.Create(CreateOptions{Name: "review"}, fake, noopLogger); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-
-	log, logs := capture()
-	if err := p.Shell("", fake, log); err != nil {
-		t.Fatalf("Shell: %v", err)
-	}
-	if !slices.Contains(*logs, `Entering sandbox "review".`) {
-		t.Fatalf("the fallthrough should name the active sandbox, got:\n%s", strings.Join(*logs, "\n"))
-	}
-}
-
 func TestShellExplicitName(t *testing.T) {
 	p, fake := launchProject(t, "fix-login")
 	if _, err := p.Create(CreateOptions{Name: "spike"}, fake, noopLogger); err != nil {

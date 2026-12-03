@@ -323,24 +323,6 @@ func TestRemoveDispatch(t *testing.T) {
 		}
 	})
 
-	t.Run("falls back to the active sandbox", func(t *testing.T) {
-		newSandboxRepo(t, "workshop.yaml")
-		gitenv.CommitFile(t, ".", "README.md", "hi\n")
-		fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
-
-		log, _ := logger()
-		if err := Run([]string{"sandbox", "create", "one"}, fake, log); err != nil {
-			t.Fatalf("sandbox create: %v", err)
-		}
-		log, logs := logger()
-		if err := Run([]string{"remove"}, fake, log); err != nil {
-			t.Fatalf("remove: %v", err)
-		}
-		if !slices.Contains(logs(), `Deleted sandbox "one".`) {
-			t.Fatalf("remove should delete the active sandbox, got:\n%s", strings.Join(logs(), "\n"))
-		}
-	})
-
 	t.Run("positional count is checked", func(t *testing.T) {
 		newSandboxRepo(t, "workshop.yaml")
 		log, _ := logger()

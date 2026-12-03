@@ -126,8 +126,9 @@ func parseLog(out string) []commitInfo {
 	return commits
 }
 
-// openSandbox resolves name (the branch's sandbox, then the active one, when
-// empty), loads its state, and requires its clone directory to exist.
+// openSandbox resolves name (the branch's sandbox when on a branch, or the
+// active one when detached, when empty), loads its state, and requires its
+// clone directory to exist.
 func (p *Project) openSandbox(name string) (string, State, string, error) {
 	name, err := p.ResolveName(name)
 	if err != nil {
