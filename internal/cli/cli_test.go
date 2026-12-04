@@ -473,6 +473,15 @@ func TestChangesDispatch(t *testing.T) {
 			t.Fatalf("expected the conflict error, got: %v", err)
 		}
 	})
+
+	t.Run("no-fetch and paths conflict", func(t *testing.T) {
+		newSandboxRepo(t, "workshop.yaml")
+		log, _ := logger()
+		err := Run([]string{"changes", "pull", "one", "--no-fetch", "--paths"}, fakeworkshop.New(), log)
+		if err == nil || err.Error() != "--no-fetch and --paths cannot be used together" {
+			t.Fatalf("expected the conflict error, got: %v", err)
+		}
+	})
 }
 
 func TestGitTombstones(t *testing.T) {
@@ -534,6 +543,51 @@ func TestChangesPullEndToEnd(t *testing.T) {
 	}
 	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main")); got != treeHead {
 		t.Fatalf("host main = %q, want tree HEAD %q", got, treeHead)
+	}
+}
+
+func TestChangesPullNoFetch(t *testing.T) {
+	newSandboxRepo(t, "workshop.yaml")
+	gitenv.CommitFile(t, ".", "README.md", "hi\n") // the base needs a parent for the incremental bundle
+	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
+
+	log, _ := logger()
+	if err := Run([]string{"launch"}, fake, log); err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+
+	p, err := sandbox.OpenProject(".")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	tree := p.TreeDir("main")
+	commitInTree := func(name, content, msg string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(tree, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "add", "--", name)
+		gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-m", msg)
+	}
+	commitInTree("a.txt", "a\n", "a")
+
+	if err := Run([]string{"changes", "fetch", "main"}, fake, log); err != nil {
+		t.Fatalf("changes fetch: %v", err)
+	}
+	firstTip := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "sandbox/main"))
+
+	// The agent keeps working after the fetch.
+	commitInTree("b.txt", "b\n", "b")
+
+	log, logs := logger()
+	if err := Run([]string{"changes", "pull", "main", "--no-fetch"}, fake, log); err != nil {
+		t.Fatalf("changes pull --no-fetch: %v", err)
+	}
+	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main")); got != firstTip {
+		t.Fatalf("host main = %q, want the fetched tip %q, not the later commit", got, firstTip)
+	}
+	if slices.ContainsFunc(logs(), func(l string) bool { return strings.Contains(l, "Bundling") }) {
+		t.Fatalf("a --no-fetch pull should not bundle, got %v", logs())
 	}
 }
 
@@ -1215,7 +1269,7 @@ func TestNextSteps(t *testing.T) {
 	t.Run("main pending with host branch", func(t *testing.T) {
 		want := []string{
 			"git -C 'ESC' log -p @{upstream}..  (review the fetched commits)",
-			"my-workshop changes pull  (integrate the fetched commits into fix-login)",
+			"my-workshop changes pull --no-fetch  (integrate the fetched commits into fix-login)",
 		}
 		if got := nextSteps(mainPending("fix-login")); !reflect.DeepEqual(got, want) {
 			t.Fatalf("nextSteps = %q, want %q", got, want)

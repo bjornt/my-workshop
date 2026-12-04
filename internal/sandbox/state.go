@@ -124,6 +124,11 @@ type State struct {
 	// "" when no signed tip is recorded. The delete check treats commits up to
 	// it as integrated, because their signed copies are.
 	SignedFrom string `json:"signed_from,omitempty"`
+	// IntegratedTip is the tip that the last fast-forward or --force
+	// integrate moved the user's branch to; "" before the first one. The
+	// --force guard accepts it, so a separate 'changes fetch' cannot make the
+	// guard refuse a tip my-workshop put there itself.
+	IntegratedTip string `json:"integrated_tip,omitempty"`
 	// LastFetch is the outcome of the last fetch that got as far as
 	// transferring the sandbox's branches; nil before the first one.
 	LastFetch *FetchResult `json:"last_fetch,omitempty"`

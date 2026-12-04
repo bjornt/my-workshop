@@ -3,6 +3,8 @@ package sandbox
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/bjornt/my-workshop/internal/workshop"
@@ -13,6 +15,7 @@ type PullOptions struct {
 	Force       bool // reset a rewritten chain onto the sandbox tip (guarded)
 	ReSign      bool // re-create the sandbox's commits with your signature and move the branch to the signed tip (guarded)
 	CommitsOnly bool // skip the working-state step after integrating
+	NoFetch     bool // integrate the escrow as last fetched; never contact the sandbox
 }
 
 // integrateResult reports what integrate did and the undo line Pull must print
@@ -25,8 +28,10 @@ type integrateResult struct {
 // Pull fetches the sandbox's branches into its escrow exactly as Fetch and
 // then integrates the sandbox's main branch (sandbox/NAME) into the current
 // branch when the sandbox belongs to it: fast-forward-only, or a guarded reset
-// with --force. Integrate needs no workshop access — the commits come from the
-// escrow — and runs host Git against p.Repo only (see
+// with --force. With NoFetch it skips the fetch and instead integrates the
+// escrow and the recorded working state exactly as the last fetch left them,
+// without any Workshop command. Integrate needs no workshop access — the
+// commits come from the escrow — and runs host Git against p.Repo only (see
 // docs/adr/0001-isolated-sandbox-clones.md,
 // docs/adr/0006-changes-pull-integrate.md and
 // docs/adr/0009-escrow-repository.md). The fetch step's behavior, output, and
@@ -38,6 +43,8 @@ func (p *Project) Pull(name string, opts PullOptions, ws workshop.Workshop, log 
 	// st is loaded before the fetch, so the --force guard reads the tips
 	// recorded by the previous fetch — the values the user's branch was
 	// last moved to. Fetch overwrites st.Fetched with this round's tips.
+	// With NoFetch there is no fetch, so st already holds the last fetch's
+	// tips, which is why the guard also accepts the integrated tip.
 	name, st, _, err := p.openSandbox(name)
 	if err != nil {
 		return err
@@ -49,7 +56,18 @@ func (p *Project) Pull(name string, opts PullOptions, ws workshop.Workshop, log 
 			return err
 		}
 	}
-	if err := p.Fetch(name, ws, log); err != nil {
+	if opts.NoFetch {
+		if _, err := os.Lstat(filepath.Join(p.EscrowDir(name), ".git")); err != nil {
+			if os.IsNotExist(err) {
+				return fmt.Errorf("sandbox %q has no escrow yet; run 'my-workshop changes fetch %s' first", name, name)
+			}
+			return err
+		}
+		log(fmt.Sprintf("Integrating the escrow of sandbox %s as last fetched; the sandbox was not contacted.", name))
+		if st.LastFetch != nil && st.LastFetch.Error != "" {
+			log(fmt.Sprintf("Note: the last fetch from sandbox %s failed; the escrow holds the last successful fetch.", name))
+		}
+	} else if err := p.Fetch(name, ws, log); err != nil {
 		return err
 	}
 	var result integrateResult
@@ -132,6 +150,9 @@ func (p *Project) integrate(name string, st State, opts PullOptions, log Logger)
 		if _, err := runGit(p.Repo, "merge", "--ff-only", tip); err != nil {
 			return integrateResult{}, err
 		}
+		if err := p.recordIntegrated(name, tip); err != nil {
+			return integrateResult{}, err
+		}
 		count, err := runGit(p.Repo, "rev-list", "--count", cur+".."+tip)
 		if err != nil {
 			return integrateResult{}, err
@@ -142,9 +163,12 @@ func (p *Project) integrate(name string, st State, opts PullOptions, log Logger)
 	}
 	if opts.Force {
 		if !forceAllowed(st, cur) {
-			return integrateResult{}, fmt.Errorf("refusing to reset branch %q: its tip %s is neither the sandbox's base, a fetched tip, nor the recorded signed tip, so resetting could discard your own commits; integrate by hand with 'git merge %s'", branch, shortSHA(cur), shortSHA(tip))
+			return integrateResult{}, fmt.Errorf("refusing to reset branch %q: its tip %s is neither the sandbox's base, a fetched or integrated tip, nor the recorded signed tip, so resetting could discard your own commits; integrate by hand with 'git merge %s'", branch, shortSHA(cur), shortSHA(tip))
 		}
 		if _, err := runGit(p.Repo, "reset", "--hard", tip); err != nil {
+			return integrateResult{}, err
+		}
+		if err := p.recordIntegrated(name, tip); err != nil {
 			return integrateResult{}, err
 		}
 		log(fmt.Sprintf("Integrated into %s: reset to %s with --force (was %s)", branch, shortSHA(tip), shortSHA(cur)))
@@ -154,10 +178,21 @@ func (p *Project) integrate(name string, st State, opts PullOptions, log Logger)
 	return integrateResult{}, fmt.Errorf("your branch has commits the sandbox does not; integrate by hand (git merge %s) or discard your commits and take the sandbox's chain with 'my-workshop changes pull --force'", shortSHA(tip))
 }
 
+// recordIntegrated records tip as the integrated tip. It reloads the
+// state so it keeps what the fetch recorded.
+func (p *Project) recordIntegrated(name, tip string) error {
+	st, err := p.load(name)
+	if err != nil {
+		return err
+	}
+	st.IntegratedTip = tip
+	return p.save(st)
+}
+
 // forceAllowed reports whether cur is a value that provably cannot be the
 // user's own unpublished commits, so a --force reset may discard it: the
-// sandbox's recorded base, a tip recorded by a fetch, or the recorded signed
-// tip. The recorded signed tip is written by the later --re-sign change.
+// sandbox's recorded base, a tip recorded by a fetch, the tip the last
+// integrate moved the branch to, or the recorded signed tip.
 func forceAllowed(st State, cur string) bool {
 	if cur == st.Base {
 		return true
@@ -166,6 +201,9 @@ func forceAllowed(st State, cur string) bool {
 		if cur == tip {
 			return true
 		}
+	}
+	if st.IntegratedTip != "" && cur == st.IntegratedTip {
+		return true
 	}
 	return st.SignedTip != "" && cur == st.SignedTip
 }

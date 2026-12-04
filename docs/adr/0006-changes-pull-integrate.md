@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Superseded in part by: [ADR 0009](0009-escrow-repository.md) (where fetched work lands)
+- Superseded in part by: [ADR 0011](0011-pull-no-fetch.md) (the --force guard also accepts the recorded integrated tip)
 - Date: 2026-11-22
 
 ## Context

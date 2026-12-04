@@ -170,7 +170,7 @@ func TestPullForceRefusesOwnCommits(t *testing.T) {
 	userTip := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main"))
 	log, _ := capture()
 	err := p.Pull("one", PullOptions{Force: true}, fake, log)
-	want := fmt.Sprintf("refusing to reset branch \"main\": its tip %s is neither the sandbox's base, a fetched tip, nor the recorded signed tip, so resetting could discard your own commits; integrate by hand with 'git merge %s'", shortSHA(userTip), shortSHA(tip))
+	want := fmt.Sprintf("refusing to reset branch \"main\": its tip %s is neither the sandbox's base, a fetched or integrated tip, nor the recorded signed tip, so resetting could discard your own commits; integrate by hand with 'git merge %s'", shortSHA(userTip), shortSHA(tip))
 	if err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
 	}
@@ -344,5 +344,187 @@ func TestPullDirtyTreeBlocksFastForwardThenSucceeds(t *testing.T) {
 	}
 	if string(data) != "two\n" {
 		t.Fatalf("x.txt = %q, want the agent's content", data)
+	}
+}
+
+func TestPullNoFetchLandsOnlyFetchedWork(t *testing.T) {
+	p, fake, tree := pullProject(t)
+	agentCommit(t, tree, "a.txt", "a\n", "a")
+	if err := os.WriteFile(filepath.Join(tree, "README.md"), []byte("agent edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Fetch("one", fake, noopLogger); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	tipA := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "sandbox/one"))
+
+	// The agent keeps working after the fetch: another commit and another edit.
+	agentCommit(t, tree, "b.txt", "b\n", "b")
+	if err := os.WriteFile(filepath.Join(tree, "README.md"), []byte("later edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	log, logs := capture()
+	if err := p.Pull("one", PullOptions{NoFetch: true}, fake, log); err != nil {
+		t.Fatalf("Pull --no-fetch: %v", err)
+	}
+	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main")); got != tipA {
+		t.Fatalf("main = %q, want the fetched tip %q", got, tipA)
+	}
+	if _, err := os.Stat("b.txt"); !os.IsNotExist(err) {
+		t.Fatalf("b.txt should not exist in the host working tree, stat err = %v", err)
+	}
+	data, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatalf("read README.md: %v", err)
+	}
+	if string(data) != "agent edit\n" {
+		t.Fatalf("README.md = %q, want the fetched working state", data)
+	}
+	if !slices.Contains(*logs, "Integrating the escrow of sandbox one as last fetched; the sandbox was not contacted.") {
+		t.Fatalf("logs should contain the no-fetch line, got:\n%s", strings.Join(*logs, "\n"))
+	}
+	if slices.ContainsFunc(*logs, func(l string) bool { return strings.Contains(l, "Bundling") }) {
+		t.Fatalf("a --no-fetch pull should not bundle, got:\n%s", strings.Join(*logs, "\n"))
+	}
+}
+
+func TestPullNoFetchWithStoppedWorkshop(t *testing.T) {
+	p, fake, tree := pullProject(t)
+	agentCommit(t, tree, "a.txt", "a\n", "a")
+	if err := p.Fetch("one", fake, noopLogger); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	fake.Project(tree).State = "Stopped"
+	tip := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "sandbox/one"))
+
+	log, _ := capture()
+	if err := p.Pull("one", PullOptions{NoFetch: true}, fake, log); err != nil {
+		t.Fatalf("Pull --no-fetch with a stopped workshop: %v", err)
+	}
+	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main")); got != tip {
+		t.Fatalf("main = %q, want the fetched tip %q", got, tip)
+	}
+}
+
+func TestPullNoFetchWithoutEscrow(t *testing.T) {
+	p, fake, _ := pullProject(t)
+	err := p.Pull("one", PullOptions{NoFetch: true}, fake, noopLogger)
+	want := `sandbox "one" has no escrow yet; run 'my-workshop changes fetch one' first`
+	if err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
+}
+
+func TestPullNoFetchForceAfterSeparateFetch(t *testing.T) {
+	p, fake, tree := pullProject(t)
+	agentCommit(t, tree, "a.txt", "a\n", "a")
+	if err := p.Pull("one", PullOptions{}, fake, noopLogger); err != nil {
+		t.Fatalf("Pull: %v", err)
+	}
+	st, err := p.load("one")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if want := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "sandbox/one")); st.IntegratedTip != want {
+		t.Fatalf("IntegratedTip = %q, want the sandbox tip %q", st.IntegratedTip, want)
+	}
+
+	// The agent rewrites its chain and the user fetches it separately.
+	agent(t, tree, "reset", "--hard", st.Base)
+	agentCommit(t, tree, "c.txt", "c\n", "c")
+	if err := p.Fetch("one", fake, noopLogger); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	newTip := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "sandbox/one"))
+
+	log, logs := capture()
+	if err := p.Pull("one", PullOptions{NoFetch: true, Force: true}, fake, log); err != nil {
+		t.Fatalf("Pull --no-fetch --force: %v", err)
+	}
+	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main")); got != newTip {
+		t.Fatalf("main = %q, want the rewritten tip %q", got, newTip)
+	}
+	want := fmt.Sprintf("Integrated into main: reset to %s with --force (was %s)", shortSHA(newTip), shortSHA(st.IntegratedTip))
+	if !slices.Contains(*logs, want) {
+		t.Fatalf("logs should contain %q, got:\n%s", want, strings.Join(*logs, "\n"))
+	}
+}
+
+func TestPullNoFetchReportsFailedLastFetch(t *testing.T) {
+	p, fake, tree := pullProject(t)
+	agentCommit(t, tree, "a.txt", "a\n", "a")
+	if err := p.Fetch("one", fake, noopLogger); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	tipA := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "sandbox/one"))
+
+	// The next fetch fails the base rule: the agent dropped the base.
+	st, err := p.load("one")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	agent(t, tree, "reset", "--hard", st.Base+"~1")
+	agentCommit(t, tree, "c.txt", "c\n", "c")
+	if err := p.Fetch("one", fake, noopLogger); err == nil {
+		t.Fatal("the second Fetch should fail the base rule")
+	}
+
+	log, logs := capture()
+	if err := p.Pull("one", PullOptions{NoFetch: true}, fake, log); err != nil {
+		t.Fatalf("Pull --no-fetch: %v", err)
+	}
+	if !slices.Contains(*logs, "Note: the last fetch from sandbox one failed; the escrow holds the last successful fetch.") {
+		t.Fatalf("logs should contain the failed-fetch note, got:\n%s", strings.Join(*logs, "\n"))
+	}
+	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main")); got != tipA {
+		t.Fatalf("main = %q, want the earlier fetched tip %q", got, tipA)
+	}
+}
+
+func TestPullNoFetchReSignsOnlyFetchedChain(t *testing.T) {
+	p, fake, tree := resignProject(t)
+	agentCommit(t, tree, "a.txt", "a", "Add a")
+	if err := p.Fetch("one", fake, noopLogger); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	agentCommit(t, tree, "b.txt", "b", "Add b")
+
+	log, logs := capture()
+	if err := p.Pull("one", PullOptions{NoFetch: true, ReSign: true}, fake, log); err != nil {
+		t.Fatalf("Pull --no-fetch --re-sign: %v", err)
+	}
+	if got := logLine(*logs, "Re-signed "); got == "" || !strings.HasPrefix(got, "Re-signed 1 commit onto") {
+		t.Fatalf("logs should contain a re-sign line for one commit, got:\n%s", strings.Join(*logs, "\n"))
+	}
+	if _, err := os.Stat("a.txt"); err != nil {
+		t.Fatalf("a.txt should exist in the host working tree: %v", err)
+	}
+	if _, err := os.Stat("b.txt"); !os.IsNotExist(err) {
+		t.Fatalf("b.txt should not exist in the host working tree, stat err = %v", err)
+	}
+}
+
+func TestPullNoFetchWithoutWorkingRecord(t *testing.T) {
+	p, fake, tree := pullProject(t)
+	agentCommit(t, tree, "a.txt", "a\n", "a")
+	if err := p.Fetch("one", fake, noopLogger); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	tip := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "sandbox/one"))
+	if err := os.RemoveAll(p.workingDir("one")); err != nil {
+		t.Fatalf("remove working record: %v", err)
+	}
+
+	if err := p.Pull("one", PullOptions{NoFetch: true, CommitsOnly: true}, fake, noopLogger); err != nil {
+		t.Fatalf("Pull --no-fetch --commits-only: %v", err)
+	}
+	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main")); got != tip {
+		t.Fatalf("main = %q, want the fetched tip %q", got, tip)
+	}
+
+	err := p.Pull("one", PullOptions{NoFetch: true}, fake, noopLogger)
+	if err == nil || !strings.Contains(err.Error(), `has no recorded working state; run 'my-workshop changes fetch one' first`) {
+		t.Fatalf("error = %v, want the missing-record refusal", err)
 	}
 }

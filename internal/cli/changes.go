@@ -24,7 +24,7 @@ tip).
 
 Commands:
   fetch [NAME]                                             Fetch the sandbox's branches and working-tree state into its escrow after verifying them, and print the escrow's path
-  pull [NAME] [--force|--re-sign] [--commits-only]         Fetch into the escrow, fast-forward the current branch from it, and copy the sandbox's working-tree state
+  pull [NAME] [--force|--re-sign] [--commits-only] [--no-fetch]   Fetch into the escrow (--no-fetch: use it as last fetched), fast-forward the current branch from it, and copy the sandbox's working-tree state
   pull [NAME] --paths [--force] [PATH...]                  Copy the sandbox's untracked files (default: all) into this working tree
   push [NAME [REF...]] [--force]                           Send host branches or remote-tracking refs (default: the base ref) to refs/remotes/host/ in the sandbox, then copy this working tree's staged edits, unstaged edits, and untracked files
   push [NAME] --paths [--force] [PATH...]                  Copy this working tree's untracked files (default: all) into the sandbox
@@ -137,7 +137,7 @@ func runChangesFetch(argv []string, ws workshop.Workshop, log yamlconfig.Logger)
 }
 
 func runChangesPull(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
-	const usage = "usage: my-workshop changes pull [NAME] [--force|--re-sign] [--commits-only] [--paths [--force] [PATH...]]"
+	const usage = "usage: my-workshop changes pull [NAME] [--force|--re-sign] [--commits-only] [--no-fetch] [--paths [--force] [PATH...]]"
 	if err := untrackedTombstone(argv); err != nil {
 		return err
 	}
@@ -151,6 +151,7 @@ func runChangesPull(argv []string, ws workshop.Workshop, log yamlconfig.Logger) 
 	force := fs.Bool("force", false, "reset a rewritten chain to the sandbox tip, or overwrite existing files (with --paths)")
 	reSign := fs.Bool("re-sign", false, "re-create the sandbox's commits with your signature and move the branch to the signed tip (guarded)")
 	commitsOnly := fs.Bool("commits-only", false, "fetch and integrate commits only; skip the working-state step")
+	noFetch := fs.Bool("no-fetch", false, "integrate the escrow as last fetched; do not contact the sandbox")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage+"\n")
 	}
@@ -171,6 +172,9 @@ func runChangesPull(argv []string, ws workshop.Workshop, log yamlconfig.Logger) 
 	if scoped && *reSign {
 		return errors.New("--re-sign and --paths cannot be used together")
 	}
+	if scoped && *noFetch {
+		return errors.New("--no-fetch and --paths cannot be used together")
+	}
 
 	p, err := sandbox.OpenProject(".")
 	if err != nil {
@@ -179,7 +183,7 @@ func runChangesPull(argv []string, ws workshop.Workshop, log yamlconfig.Logger) 
 	if scoped {
 		return p.FetchUntracked(fs.Arg(0), sandbox.UntrackedOptions{Paths: paths, Force: *force}, ws, sandbox.Logger(log))
 	}
-	return p.Pull(fs.Arg(0), sandbox.PullOptions{Force: *force, ReSign: *reSign, CommitsOnly: *commitsOnly}, ws, sandbox.Logger(log))
+	return p.Pull(fs.Arg(0), sandbox.PullOptions{Force: *force, ReSign: *reSign, CommitsOnly: *commitsOnly, NoFetch: *noFetch}, ws, sandbox.Logger(log))
 }
 
 func runChangesPush(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {

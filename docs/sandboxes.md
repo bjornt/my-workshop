@@ -53,7 +53,7 @@ my-workshop sandbox list
 my-workshop sandbox switch NAME
 my-workshop sandbox delete NAME [--force]
 my-workshop changes fetch [NAME]
-my-workshop changes pull [NAME] [--force|--re-sign] [--commits-only]
+my-workshop changes pull [NAME] [--force|--re-sign] [--commits-only] [--no-fetch]
 my-workshop changes push [NAME [REF...]] [--force]
 my-workshop changes pull [NAME] --paths [--force] [PATH...]
 my-workshop changes push [NAME] --paths [--force] [PATH...]
@@ -319,6 +319,33 @@ git -C "$(my-workshop changes fetch)" log -p @{upstream}..
 is gone; its job is `changes fetch`. The old flag is a usage error:
 `'--no-integrate' was replaced by 'my-workshop changes fetch'`.
 
+The reviewed flow, so that exactly what you reviewed lands even if the agent
+keeps working meanwhile:
+
+```sh
+dir=$(my-workshop changes fetch)      # verified fetch into the escrow
+git -C "$dir" log -p @{upstream}..    # review with any tool
+my-workshop changes pull --no-fetch   # land exactly that
+```
+
+`--no-fetch` integrates the escrow and the recorded working state as the last
+`changes fetch` left them — the integrate and working-state output is that of
+a plain pull — and never contacts the sandbox, so it also works with the
+workshop stopped. It combines with `--force`, `--re-sign`, and
+`--commits-only` as a plain pull does, but it cannot be combined with
+`--paths`. Without a fetch it refuses:
+
+```text
+sandbox "fix-login" has no escrow yet; run 'my-workshop changes fetch fix-login' first
+```
+
+When the last fetch attempt failed, the escrow still holds the last
+successful fetch, and the pull says so after its first line:
+
+```text
+Note: the last fetch from sandbox fix-login failed; the escrow holds the last successful fetch.
+```
+
 ### The verified fetch step
 
 ```console
@@ -522,8 +549,9 @@ repository; the sandbox is never invoked for the integrate itself.
   ```
 - **`--force`** for a rewritten chain (the agent rebased): resets your branch
   to the sandbox tip, but only when your current tip is the sandbox's recorded
-  base, one of its recorded fetched tips, or its recorded signed tip. Any other
-  tip may hold your own unpublished commits, and `--force` refuses too:
+  base, one of its recorded fetched tips, the tip the last integrate moved
+  your branch to, or its recorded signed tip. Any other tip may hold your own
+  unpublished commits, and `--force` refuses too:
 
   ```text
   Integrated into fix-login: reset to b647084 with --force (was de1dbfe)
@@ -531,8 +559,12 @@ repository; the sandbox is never invoked for the integrate itself.
   ```
 
   ```text
-  refusing to reset branch "fix-login": its tip de1dbfe is neither the sandbox's base, a fetched tip, nor the recorded signed tip, so resetting could discard your own commits; integrate by hand with 'git merge e4f5a6b'
+  refusing to reset branch "fix-login": its tip de1dbfe is neither the sandbox's base, a fetched or integrated tip, nor the recorded signed tip, so resetting could discard your own commits; integrate by hand with 'git merge e4f5a6b'
   ```
+
+  The integrated tip is what lets `--force` work after a separate
+  `changes fetch`: that fetch replaces the recorded fetched tips, but the tip
+  the last integrate put on your branch is still accepted.
 - **Merge failure** (for example your dirty tree blocks the fast-forward):
   Git's own error is shown, the fetch results stand, and re-running the pull
   after committing or stashing re-attempts the integrate.
@@ -643,7 +675,9 @@ When the integrate step actually integrated — fast-forwarded, reset with
 `--force`, or reported already up to date — and `--commits-only` was not
 given, `changes pull` brings the working state that its own fetch captured
 and recorded in the sandbox's state directory, in order — not the escrow's
-contents, so any edit you make in the escrow while reviewing never lands:
+contents, so any edit you make in the escrow while reviewing never lands.
+Under `--no-fetch` that record is the one the last `changes fetch` captured,
+so the state that lands is the last fetch's:
 
 1. **Staged edits**, applied with `git apply --index`, so they land staged
    (`git status --porcelain` shows `M `, not ` M`).
@@ -1008,7 +1042,7 @@ Sandbox fix-login (active)
   Next:
     my-workshop changes fetch  (the sandbox has commits that are not in the escrow)
     git -C '/home/me/.local/share/my-workshop/projects/app-5d41402abc4b/sandboxes/fix-login/escrow' log -p @{upstream}..  (review the fetched commits)
-    my-workshop changes pull  (integrate the fetched commits into fix-login)
+    my-workshop changes pull --no-fetch  (integrate the fetched commits into fix-login)
     git fetch '/home/me/.local/share/my-workshop/projects/app-5d41402abc4b/sandboxes/fix-login/escrow' spike:spike  (bring in branch spike)
 ```
 
@@ -1027,7 +1061,7 @@ Line by line:
 | `HEAD:` | `BRANCH at SHORT`, `detached at SHORT`, or `BRANCH (no commits yet)`. |
 | `Working tree:` | `clean (host and sandbox)`, or a three-category comparison of files dirty on the host, in the sandbox, or on both sides. Each category lists up to 20 `git status --porcelain` lines. When the same path is dirty on both sides, the category includes an age indicator: `host newer`, `sandbox newer`, or `age unknown` when the workshop is not Ready or the mtime lookup fails. |
 | `Branches:` | `none`, or one row per local sandbox branch: name, short tip, and state. When the sandbox's host branch is ahead of the sandbox base, an additional `REF (host)` row shows the host tip and how many commits ahead it is. |
-| `Next:` | The commands for the next step, in order: `my-workshop changes fetch` when the sandbox has commits that are not in the escrow; the review command and `my-workshop changes pull` (or a by-hand fetch and merge when the sandbox is not tied to a branch) while the escrow's main branch is not integrated; and a `git fetch` per other unintegrated escrow branch. Omitted when there is nothing to do. |
+| `Next:` | The commands for the next step, in order: `my-workshop changes fetch` when the sandbox has commits that are not in the escrow; the review command and `my-workshop changes pull --no-fetch` (or a by-hand fetch and merge when the sandbox is not tied to a branch) while the escrow's main branch is not integrated; and a `git fetch` per other unintegrated escrow branch. Omitted when there is nothing to do. |
 
 The `Fetched:` block lists `sandbox/NAME` first, then the other escrow
 branches by name. "Since the base" means since the commit the escrow was
@@ -1063,7 +1097,8 @@ are replaced, as in the fetch report.
 The `Next:` block is printed last and lists, in order, the commands for the
 next step: `my-workshop changes fetch` when a branch that contains the base
 has commits since the last fetch; `git -C 'ESCROW' log -p @{upstream}..` and
-`my-workshop changes pull` while the escrow's main branch is not integrated
+`my-workshop changes pull --no-fetch` while the escrow's main branch is not
+integrated
 (a by-hand `git fetch` and merge when the sandbox is not tied to a branch);
 and a `git fetch` for every other escrow branch that is not integrated.
 
@@ -1130,7 +1165,7 @@ Sandbox fix-login (active)
       unsigned: 'my-workshop changes pull --re-sign' signs these commits as they land
   Next:
     git -C '/home/me/…/sandboxes/fix-login/escrow' log -p @{upstream}..  (review the fetched commits)
-    my-workshop changes pull  (integrate the fetched commits into fix-login)
+    my-workshop changes pull --no-fetch  (integrate the fetched commits into fix-login)
 ```
 
 Info exits 0 whenever it prints a report, including reports of a stopped,
@@ -1196,7 +1231,7 @@ absolute path. Each host repository gets its own project directory:
 <data>/my-workshop/
   projects/<repo>-<hash12>/      one per host repository
     project.json                 which sandbox is active
-    sandboxes/<name>/state.json  name, branch, base commit and base ref, definition, created, fetched and pushed tips, signed tip, last fetch result
+    sandboxes/<name>/state.json  name, branch, base commit and base ref, definition, created, fetched and pushed tips, signed tip, integrated tip, last fetch result
     sandboxes/<name>/definition.yaml   trusted copy of the generated definition
     sandboxes/<name>/escrow/     the sandbox's escrow repository (created by the first fetch)
     sandboxes/<name>/working/    staged.patch, unstaged.patch, untracked.bundle: the working state the last fetch captured
@@ -1213,7 +1248,10 @@ in the sandbox keep their earlier record. Its `pushed` keys are the host refs
 as given (`main`, `origin/main`). It also records the signed tip (`signed_tip`)
 and the sandbox tip that `--re-sign` re-created it from (`signed_from`); the
 delete check counts commits up to `signed_from` as integrated, because their
-signed copies are. The base ref (`base_ref`) that `sandbox create --from`
+signed copies are. It also records the tip that the last integrate moved your
+branch to (`integrated_tip`), which the `--force` guard accepts so a separate
+`changes fetch` cannot make it refuse a tip my-workshop put on the branch
+itself. The base ref (`base_ref`) that `sandbox create --from`
 named is recorded too, which the default push targets; a state
 file written by an older version with `base_branch` loads as a branch base
 ref and is saved back with `base_ref`. `last_fetch` records when the last
