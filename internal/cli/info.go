@@ -259,6 +259,13 @@ func formatStatus(r sandbox.StatusReport) []string {
 		default:
 			state = fmt.Sprintf("%d commits not fetched", b.Unfetched)
 		}
+		if r.HostAhead > 0 && r.BaseRef != "" && b.Name == "sandbox/"+r.Name {
+			noun := "commits"
+			if r.HostAhead == 1 {
+				noun = "commit"
+			}
+			state += fmt.Sprintf(" — merge host/%s to pick up %d host %s", r.BaseRef, r.HostAhead, noun)
+		}
 		fmt.Fprintf(tw, "    %s\t%s\t%s\n", b.Name, shortSHA(b.Tip), state)
 	}
 	if r.HostAhead > 0 && r.HostTip != "" && r.BaseRef != "" {

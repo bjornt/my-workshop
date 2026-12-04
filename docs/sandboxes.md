@@ -926,6 +926,7 @@ Sandbox fix-login (active)
     spike              0a1b2c3  nothing to fetch
     old-idea           9d8e7f6  does not contain the base 1a2b3c4; the next fetch will reject it
     main (host)        d9e8f7g  2 commits ahead
+    sandbox/main       a18e2be  nothing to fetch — merge host/main to pick up 2 host commits
 ```
 
 Line by line:
@@ -945,7 +946,9 @@ Line by line:
 Branch states:
 
 - `nothing to fetch`: every commit on the branch is already in the base, a
-  previously fetched tip, or a previously pushed tip.
+  previously fetched tip, or a previously pushed tip. When the host is ahead
+  of the sandbox base, the primary sandbox branch appends
+  `— merge host/REF to pick up N host commit(s)`.
 - `1 commit not fetched` / `N commits not fetched`: commits that the next
   `changes pull` would bring in.
 - `does not contain the base SHORT; the next fetch will reject it`: the
