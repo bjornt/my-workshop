@@ -637,7 +637,7 @@ func TestStateSignedTipRoundTrip(t *testing.T) {
 }
 
 func TestDelete(t *testing.T) {
-	t.Run("without force refuses unfetched work", func(t *testing.T) {
+	t.Run("without force refuses work that is not integrated", func(t *testing.T) {
 		p, fake := newProject(t, true)
 		if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
 			t.Fatalf("Create: %v", err)
@@ -646,9 +646,9 @@ func TestDelete(t *testing.T) {
 		agentCommit(t, tree, "a.txt", "a\n", "a")
 
 		err := p.Delete("one", false, fake, noopLogger)
-		if err == nil || !strings.Contains(err.Error(), "has commits that have not been fetched") ||
+		if err == nil || !strings.Contains(err.Error(), "has work that is not integrated into") ||
 			!strings.Contains(err.Error(), "my-workshop changes pull one") || !strings.Contains(err.Error(), "--force") {
-			t.Fatalf("refusal should name the unfetched work and --force, got: %v", err)
+			t.Fatalf("refusal should name the un-integrated work and --force, got: %v", err)
 		}
 		mustExist(t, tree)
 		mustExist(t, p.stateDir("one"))
@@ -670,18 +670,93 @@ func TestDelete(t *testing.T) {
 		mustNotExist(t, p.stateDir("one"))
 	})
 
-	t.Run("without force deletes fetched work", func(t *testing.T) {
+	t.Run("fetched but not integrated still refuses", func(t *testing.T) {
 		p, fake, tree := fetchProject(t)
 		agentCommit(t, tree, "a.txt", "a\n", "a")
 		if err := p.Fetch("one", fake, noopLogger); err != nil {
 			t.Fatalf("Fetch: %v", err)
 		}
+		err := p.Delete("one", false, fake, noopLogger)
+		if err == nil || !strings.Contains(err.Error(), "has work that is not integrated into") || !strings.Contains(err.Error(), "branch sandbox/one") {
+			t.Fatalf("refusal should name the fetched but un-integrated branch, got: %v", err)
+		}
+		mustExist(t, tree)
+		mustExist(t, p.EscrowDir("one"))
+	})
+
+	t.Run("integrated work deletes", func(t *testing.T) {
+		p, fake, tree := pullProject(t)
+		agentCommit(t, tree, "a.txt", "a\n", "a")
+		if err := p.Pull("one", PullOptions{}, fake, noopLogger); err != nil {
+			t.Fatalf("Pull: %v", err)
+		}
 		if err := p.Delete("one", false, fake, noopLogger); err != nil {
 			t.Fatalf("Delete: %v", err)
 		}
 		mustNotExist(t, tree)
-		// Fetched work survives the sandbox.
-		gitenv.RunGit(t, ".", "rev-parse", "--verify", "refs/remotes/sandbox/one/sandbox/one")
+		mustNotExist(t, p.EscrowDir("one"))
+	})
+
+	t.Run("re-signed work deletes", func(t *testing.T) {
+		p, fake, tree := resignProject(t)
+		agentCommit(t, tree, "a.txt", "hello", "Add a")
+		if err := p.Pull("one", PullOptions{ReSign: true}, fake, noopLogger); err != nil {
+			t.Fatalf("Pull --re-sign: %v", err)
+		}
+		if err := p.Delete("one", false, fake, noopLogger); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		mustNotExist(t, tree)
+	})
+
+	t.Run("legacy namespace ref counts as integrated", func(t *testing.T) {
+		p, fake, tree := fetchProject(t)
+		agentCommit(t, tree, "a.txt", "a\n", "a")
+		if err := p.Fetch("one", fake, noopLogger); err != nil {
+			t.Fatalf("Fetch: %v", err)
+		}
+		gitenv.RunGit(t, ".", "fetch", p.EscrowDir("one"), "sandbox/one:refs/remotes/sandbox/one/sandbox/one")
+		if err := p.Delete("one", false, fake, noopLogger); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		mustNotExist(t, tree)
+	})
+
+	t.Run("escrow-only branch refuses after the agent deletes it", func(t *testing.T) {
+		p, fake, tree := fetchProject(t)
+		agent(t, tree, "checkout", "-b", "spike")
+		agentCommit(t, tree, "s.txt", "s\n", "spike work")
+		agent(t, tree, "checkout", "sandbox/one")
+		if err := p.Fetch("one", fake, noopLogger); err != nil {
+			t.Fatalf("Fetch: %v", err)
+		}
+		agent(t, tree, "branch", "-D", "spike")
+
+		err := p.Delete("one", false, fake, noopLogger)
+		if err == nil || !strings.Contains(err.Error(), "branch spike") {
+			t.Fatalf("refusal should name the escrow-only branch, got: %v", err)
+		}
+		mustExist(t, tree)
+	})
+
+	t.Run("missing tree with unintegrated escrow refuses", func(t *testing.T) {
+		p, fake, tree := fetchProject(t)
+		agentCommit(t, tree, "a.txt", "a\n", "a")
+		if err := p.Fetch("one", fake, noopLogger); err != nil {
+			t.Fatalf("Fetch: %v", err)
+		}
+		if err := os.RemoveAll(tree); err != nil {
+			t.Fatal(err)
+		}
+
+		err := p.Delete("one", false, fake, noopLogger)
+		if err == nil || !strings.Contains(err.Error(), "branch sandbox/one") {
+			t.Fatalf("refusal should name the escrow branch, got: %v", err)
+		}
+		if err := p.Delete("one", true, fake, noopLogger); err != nil {
+			t.Fatalf("Delete --force: %v", err)
+		}
+		mustNotExist(t, p.EscrowDir("one"))
 	})
 
 	t.Run("without force refuses a dirty working tree", func(t *testing.T) {
@@ -699,9 +774,6 @@ func TestDelete(t *testing.T) {
 	t.Run("without force deletes a branch back at its base", func(t *testing.T) {
 		p, fake, tree := fetchProject(t)
 		agentCommit(t, tree, "a.txt", "a\n", "a")
-		if err := p.Fetch("one", fake, noopLogger); err != nil {
-			t.Fatalf("Fetch: %v", err)
-		}
 		agent(t, tree, "reset", "--hard", "HEAD~1")
 		if err := p.Delete("one", false, fake, noopLogger); err != nil {
 			t.Fatalf("Delete: %v", err)

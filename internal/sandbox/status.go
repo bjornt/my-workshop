@@ -313,8 +313,7 @@ func collectBothMtimes(pw workshop.Workshop, repo string, entries []BothDiffEntr
 	script.WriteString("set -e\n")
 	for _, e := range entries {
 		p := porcelainPath(e.Line)
-		// Single-quote the path, escaping embedded single quotes.
-		quoted := "'" + strings.ReplaceAll(p, "'", "'\\''") + "'"
+		quoted := shellQuote(p)
 		fmt.Fprintf(&script, "if [ -f %s ]; then s=$(stat -c %%Y %s 2>/dev/null || echo -); printf '%%s %%s\\n' %s \"$s\"; fi\n", quoted, quoted, quoted)
 	}
 	var out bytes.Buffer

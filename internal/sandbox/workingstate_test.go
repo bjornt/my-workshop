@@ -279,8 +279,9 @@ func TestPullWorkingStateSkippedWhenNotIntegrated(t *testing.T) {
 	}
 	agent(t, tree, "add", "--", "staged.txt")
 
+	gitenv.RunGit(t, ".", "checkout", "--detach")
 	log, logs := capture()
-	if err := p.Pull("one", PullOptions{NoIntegrate: true}, fake, log); err != nil {
+	if err := p.Pull("one", PullOptions{}, fake, log); err != nil {
 		t.Fatalf("Pull: %v", err)
 	}
 	if logLine(*logs, "working-tree state not pulled: your branch is not at the sandbox's tip") == "" {

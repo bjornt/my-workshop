@@ -85,6 +85,9 @@ func TestReSignRound1(t *testing.T) {
 	if st2.SignedTip != signedTip {
 		t.Fatalf("signed_tip = %q, want %q", st2.SignedTip, signedTip)
 	}
+	if st2.SignedFrom != sandboxTip {
+		t.Fatalf("signed_from = %q, want the sandbox tip %q", st2.SignedFrom, sandboxTip)
+	}
 	// Recording must not clobber the fetch's freshly recorded tips and
 	// last-fetch outcome.
 	if st2.Fetched["sandbox/one"] != sandboxTip {
@@ -202,7 +205,8 @@ func TestReSignGuardRefusal(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected refusal")
 	}
-	want := fmt.Sprintf("refusing to re-sign branch \"main\": its tip %s is neither the sandbox's base nor the recorded signed tip, so moving it could discard your own commits; re-sign by hand:\n  git checkout -B re-sign sandbox/one/sandbox/one\n  git rebase -S --force-rebase --onto %s %s re-sign\n  git checkout main && git reset --hard re-sign", shortSHA(ownTip), shortSHA(st.Base), shortSHA(st.Base))
+	tip := strings.TrimSpace(gitenv.RunGit(t, p.EscrowDir("one"), "rev-parse", "sandbox/one"))
+	want := fmt.Sprintf("refusing to re-sign branch \"main\": its tip %s is neither the sandbox's base nor the recorded signed tip, so moving it could discard your own commits; re-sign by hand:\n  git checkout -B re-sign %s\n  git rebase -S --force-rebase --onto %s %s re-sign\n  git checkout main && git reset --hard re-sign", shortSHA(ownTip), shortSHA(tip), shortSHA(st.Base), shortSHA(st.Base))
 	if err.Error() != want {
 		t.Fatalf("error = %q, want %q", err.Error(), want)
 	}
@@ -235,7 +239,8 @@ func TestReSignMergeRefusal(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected refusal")
 	}
-	want := fmt.Sprintf("refusing to re-sign: the chain %s..sandbox/one/sandbox/one contains merge commits; re-sign by hand:\n  git checkout -B re-sign sandbox/one/sandbox/one\n  git rebase -S --force-rebase --rebase-merges --onto %s %s re-sign\n  git checkout main && git reset --hard re-sign", shortSHA(st.Base), shortSHA(st.Base), shortSHA(st.Base))
+	tip := strings.TrimSpace(gitenv.RunGit(t, p.EscrowDir("one"), "rev-parse", "sandbox/one"))
+	want := fmt.Sprintf("refusing to re-sign: the chain %s..%s contains merge commits; re-sign by hand:\n  git checkout -B re-sign %s\n  git rebase -S --force-rebase --rebase-merges --onto %s %s re-sign\n  git checkout main && git reset --hard re-sign", shortSHA(st.Base), shortSHA(tip), shortSHA(tip), shortSHA(st.Base), shortSHA(st.Base))
 	if err.Error() != want {
 		t.Fatalf("error = %q, want %q", err.Error(), want)
 	}
@@ -267,6 +272,9 @@ func TestReSignEmptyChain(t *testing.T) {
 	st2, _ := p.load("one")
 	if st2.SignedTip != "" {
 		t.Fatalf("signed_tip should be cleared")
+	}
+	if st2.SignedFrom != "" {
+		t.Fatalf("signed_from should be cleared, got %q", st2.SignedFrom)
 	}
 	wantUndo := fmt.Sprintf("undo with: git reset --hard %s", shortSHA(signedTip))
 	if !slices.Contains(*logs, wantUndo) {
@@ -452,7 +460,7 @@ func TestReSignCompositionCommitsOnly(t *testing.T) {
 }
 
 // assertNoFetch proves a preflight failure happened before the fetch: the
-// state records no last fetch and the namespace refs were never created.
+// state records no last fetch and the escrow was never created.
 func assertNoFetch(t *testing.T, p *Project, name string) {
 	t.Helper()
 	st, err := p.load(name)
@@ -462,10 +470,8 @@ func assertNoFetch(t *testing.T, p *Project, name string) {
 	if st.LastFetch != nil {
 		t.Fatalf("LastFetch should be nil after a preflight failure, got: %+v", st.LastFetch)
 	}
-	ref := p.namespaceRef(name, "sandbox/"+name)
-	cmd := exec.Command("git", "-C", p.Repo, "rev-parse", "--verify", ref)
-	if err := cmd.Run(); err == nil {
-		t.Fatalf("namespace ref %s should not exist after a preflight failure", ref)
+	if _, err := os.Lstat(p.EscrowDir(name)); !os.IsNotExist(err) {
+		t.Fatalf("the escrow should not exist after a preflight failure (err = %v)", err)
 	}
 }
 

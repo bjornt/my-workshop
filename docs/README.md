@@ -64,3 +64,13 @@ of the `--force` reset.
 patches](adr/0007-working-state-as-verified-patches.md) records the staged/
 unstaged patch transport and its enforcement, and supersedes ADR 0004's CLI
 separation bullet (`--untracked` → `--paths`).
+
+[ADR 0008: `changes pull --re-sign` re-creates agent commits under the user's
+signature](adr/0008-changes-pull-re-sign.md) records the re-sign integrate
+mode, its key and applicability preflights, and its guard.
+
+[ADR 0009: Fetched sandbox work lands in a per-sandbox escrow
+repository](adr/0009-escrow-repository.md) records the escrow the verified
+fetch lands in, the `changes fetch` command, integrate importing from the
+escrow, and the delete-time integration guard; it supersedes in part ADRs
+0002, 0006, and 0008.

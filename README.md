@@ -18,10 +18,11 @@ its own Workshop environment, and launches and provisions that workshop;
 agents work in the clone without seeing your checkout's `.git` directory,
 and your checkout — including its Workshop YAML and additions file — is
 never modified. `my-workshop changes push` sends new host commits on the base
-ref into the sandbox as remote-tracking refs, and `my-workshop changes pull`
-later brings the sandbox's commits back into your repository under a verified
-remote-tracking namespace and fast-forwards the branch you are on, so nothing
-lands before Git's object checks and the sandbox's history check pass. A
+ref into the sandbox as remote-tracking refs, and `my-workshop changes fetch`
+later brings the sandbox's commits into a verified escrow — a separate
+repository outside your checkout — from which `my-workshop changes pull`
+fast-forwards the branch you are on, so nothing lands in your repository before
+Git's object checks and the sandbox's history check pass. A
 default `changes pull`/`changes push` also moves the working-tree state —
 staged edits, unstaged edits, and untracked files such as specs and an agent's
 notes — in either direction, so nothing uncommitted needs a throwaway commit.
@@ -86,6 +87,7 @@ my-workshop shell                               # enter it
 my-workshop info                                # check it: workshop, unfetched work, definition
 my-workshop changes push                        # send host commits and working state to the sandbox
 my-workshop changes push --paths docs/specs     # copy only those untracked specs into the sandbox
+my-workshop changes fetch                       # fetch into the escrow and print its path, for review
 my-workshop changes pull                        # bring the sandbox's commits and working state back, verified, and fast-forward this branch
 my-workshop changes pull --re-sign              # re-create the agent's commits under your signature as they land
 my-workshop changes pull --paths                # bring only the agent's untracked notes back, verified
@@ -94,9 +96,10 @@ my-workshop remove                              # delete the branch's sandbox wh
 ```
 
 The `launch` output prints the ready lines and, when the workshop has one, the
-`ssh workshop@…` hint; `changes pull` reports what it fetched under
-`refs/remotes/sandbox/NAME/` and integrates the sandbox's main branch into
-yours. The commands derive the sandbox from the branch
+`ssh workshop@…` hint; `changes pull` reports what it fetched into the
+sandbox's escrow and integrates the sandbox's main branch into yours, while
+`changes fetch` stops after the fetch and prints the escrow's path. The
+commands derive the sandbox from the branch
 you are on (`fix-login` → `fix-login`, `feature/oauth_fix` →
 `feature-oauth-fix`); `--name NAME` unties a sandbox from the branch.
 
@@ -127,7 +130,7 @@ Workshop and does not change the working directory.
   behind until you transfer them with `my-workshop changes push` (the whole
   working state) or `my-workshop changes push --paths [PATH...]` (named
   untracked files only). Sandboxes are also not backups: `sandbox delete`
-  refuses while commits are unfetched or the working tree is dirty, and a
+  refuses while commits are not integrated or the working tree is dirty, and a
   `--force` deletion is permanent.
 - Git hiding is best effort, not a guarantee against commits. It does not
   unstage changes or provide a backup.

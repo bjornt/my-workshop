@@ -107,15 +107,15 @@ func TestPullDivergedRefuses(t *testing.T) {
 
 	log, logs := capture()
 	err := p.Pull("one", PullOptions{}, fake, log)
-	want := "your branch has commits the sandbox does not; integrate by hand (git merge sandbox/one/sandbox/one) or discard your commits and take the sandbox's chain with 'my-workshop changes pull --force'"
+	want := fmt.Sprintf("your branch has commits the sandbox does not; integrate by hand (git merge %s) or discard your commits and take the sandbox's chain with 'my-workshop changes pull --force'", shortSHA(tip))
 	if err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
 	}
 	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main")); got != userTip {
 		t.Fatalf("main moved to %q, want it left at %q", got, userTip)
 	}
-	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "refs/remotes/sandbox/one/sandbox/one")); got != tip {
-		t.Fatalf("namespace ref = %q, want the fetched tip %q", got, tip)
+	if got := strings.TrimSpace(gitenv.RunGit(t, p.EscrowDir("one"), "rev-parse", "sandbox/one")); got != tip {
+		t.Fatalf("escrow tip = %q, want the fetched tip %q", got, tip)
 	}
 	if !slices.ContainsFunc(*logs, func(l string) bool { return strings.HasPrefix(l, "Fetched sandbox one") }) {
 		t.Fatalf("the fetch report should still be printed, got:\n%s", strings.Join(*logs, "\n"))
@@ -166,10 +166,11 @@ func TestPullForceRefusesOwnCommits(t *testing.T) {
 	agentCommit(t, tree, "b.txt", "b\n", "b")    // the agent moves its tip
 	gitenv.CommitFile(t, ".", "user.txt", "u\n") // the user commits too
 
+	tip := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "sandbox/one"))
 	userTip := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main"))
 	log, _ := capture()
 	err := p.Pull("one", PullOptions{Force: true}, fake, log)
-	want := fmt.Sprintf("refusing to reset branch \"main\": its tip %s is neither the sandbox's base, a fetched tip, nor the recorded signed tip, so resetting could discard your own commits; integrate by hand with 'git merge sandbox/one/sandbox/one'", shortSHA(userTip))
+	want := fmt.Sprintf("refusing to reset branch \"main\": its tip %s is neither the sandbox's base, a fetched tip, nor the recorded signed tip, so resetting could discard your own commits; integrate by hand with 'git merge %s'", shortSHA(userTip), shortSHA(tip))
 	if err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
 	}
@@ -182,7 +183,10 @@ func TestPullForceRefusesOwnCommits(t *testing.T) {
 // --force guard, which are otherwise shadowed by the fast-forward check when
 // the fetch's base rule holds.
 func TestIntegrateForceGuardMembers(t *testing.T) {
-	p, _, _ := pullProject(t)
+	p, fake, _ := pullProject(t)
+	if err := p.Fetch("one", fake, noopLogger); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
 	st, err := p.load("one")
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -193,9 +197,11 @@ func TestIntegrateForceGuardMembers(t *testing.T) {
 	}
 
 	// An unrelated tip the fast-forward check must reject, so the guard decides.
-	treeSHA := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "HEAD^{tree}"))
-	tip := strings.TrimSpace(gitenv.RunGit(t, ".", "commit-tree", treeSHA, "-m", "orphan"))
-	gitenv.RunGit(t, ".", "update-ref", "refs/remotes/sandbox/one/sandbox/one", tip)
+	// Build it in the escrow, where integrate looks for the sandbox tip.
+	esc := p.EscrowDir("one")
+	treeSHA := strings.TrimSpace(gitenv.RunGit(t, esc, "rev-parse", "HEAD^{tree}"))
+	tip := strings.TrimSpace(agent(t, esc, "commit-tree", treeSHA, "-m", "orphan"))
+	gitenv.RunGit(t, esc, "update-ref", "refs/heads/sandbox/one", tip)
 
 	t.Run("base", func(t *testing.T) {
 		log, logs := capture()
@@ -239,7 +245,7 @@ func TestPullCrossBranchFetchesOnly(t *testing.T) {
 	if !slices.ContainsFunc(*logs, func(l string) bool { return strings.HasPrefix(l, "Fetched sandbox one") }) {
 		t.Fatalf("the fetch report should be printed, got:\n%s", strings.Join(*logs, "\n"))
 	}
-	want := "integrate skipped: sandbox \"one\" belongs to branch \"fix-login\", not \"main\"; integrate by hand with 'git merge sandbox/one/sandbox/one'"
+	want := fmt.Sprintf("integrate skipped: sandbox %q belongs to branch %q, not %q; integrate by hand with: %s", "one", "fix-login", "main", p.escrowMergeHint("one"))
 	if !slices.Contains(*logs, want) {
 		t.Fatalf("logs should contain %q, got:\n%s", want, strings.Join(*logs, "\n"))
 	}
@@ -261,7 +267,7 @@ func TestPullUntiedSandboxFetchesOnly(t *testing.T) {
 	if err := p.Pull("one", PullOptions{}, fake, log); err != nil {
 		t.Fatalf("Pull: %v", err)
 	}
-	want := "integrate skipped: sandbox \"one\" is not tied to a branch; integrate by hand with 'git merge sandbox/one/sandbox/one'"
+	want := fmt.Sprintf("integrate skipped: sandbox %q is not tied to a branch; integrate by hand with: %s", "one", p.escrowMergeHint("one"))
 	if !slices.Contains(*logs, want) {
 		t.Fatalf("logs should contain %q, got:\n%s", want, strings.Join(*logs, "\n"))
 	}
@@ -276,31 +282,9 @@ func TestPullDetachedHeadFetchesOnly(t *testing.T) {
 	if err := p.Pull("one", PullOptions{}, fake, log); err != nil {
 		t.Fatalf("Pull: %v", err)
 	}
-	want := "integrate skipped: HEAD is detached; integrate by hand with 'git merge sandbox/one/sandbox/one'"
+	want := fmt.Sprintf("integrate skipped: HEAD is detached; integrate by hand with: %s", p.escrowMergeHint("one"))
 	if !slices.Contains(*logs, want) {
 		t.Fatalf("logs should contain %q, got:\n%s", want, strings.Join(*logs, "\n"))
-	}
-}
-
-func TestPullNoIntegrateFetchesOnly(t *testing.T) {
-	p, fake, tree := pullProject(t)
-	agentCommit(t, tree, "a.txt", "a\n", "a")
-	before := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main"))
-
-	log, logs := capture()
-	if err := p.Pull("one", PullOptions{NoIntegrate: true}, fake, log); err != nil {
-		t.Fatalf("Pull --no-integrate: %v", err)
-	}
-	want := "integrate skipped (--no-integrate); review with 'git log -p sandbox/one/sandbox/one'"
-	if !slices.Contains(*logs, want) {
-		t.Fatalf("logs should contain %q, got:\n%s", want, strings.Join(*logs, "\n"))
-	}
-	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main")); got != before {
-		t.Fatalf("main moved to %q, want it left at %q", got, before)
-	}
-	tip := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "sandbox/one"))
-	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "refs/remotes/sandbox/one/sandbox/one")); got != tip {
-		t.Fatalf("namespace ref = %q, want the fetched tip %q", got, tip)
 	}
 }
 
@@ -342,8 +326,8 @@ func TestPullDirtyTreeBlocksFastForwardThenSucceeds(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Your local changes") {
 		t.Fatalf("a dirty tree should fail the integrate with Git's message, got: %v", err)
 	}
-	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "refs/remotes/sandbox/one/sandbox/one")); got != tip {
-		t.Fatalf("the fetch results should stand: namespace ref = %q, want %q", got, tip)
+	if got := strings.TrimSpace(gitenv.RunGit(t, p.EscrowDir("one"), "rev-parse", "sandbox/one")); got != tip {
+		t.Fatalf("the fetch results should stand: escrow tip = %q, want %q", got, tip)
 	}
 
 	// Stashing and re-running integrates.

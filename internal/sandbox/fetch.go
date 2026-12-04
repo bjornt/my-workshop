@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -27,22 +26,8 @@ const bundleScript = `set -eu; cd "$1"; shift; ` +
 	`if [ -n "$not" ] && [ -n "$(git rev-list -n 1 --branches --not $not)" ]; then exec git bundle create - --branches --not $not; fi; ` +
 	`exec git bundle create - --branches`
 
-// namespacePrefix is the host-side ref namespace for fetched sandbox branches.
-const namespacePrefix = "refs/remotes/sandbox/"
-
 // logFormat is the `git log` format parseLog expects; \x1f separates fields.
 const logFormat = "%H%x1f%P%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%s"
-
-// namespaceRef returns the host-side ref under which branch of sandbox name
-// is fetched.
-func (p *Project) namespaceRef(name, branch string) string {
-	return namespacePrefix + name + "/" + branch
-}
-
-// displayRef strips the refs/remotes/ prefix for display.
-func displayRef(ref string) string {
-	return strings.TrimPrefix(ref, "refs/remotes/")
-}
 
 // shaPattern matches a full SHA-1 or SHA-256 object id. Arguments computed on
 // the host must match it before they reach the bundle script, whose `$not`
@@ -171,13 +156,15 @@ func (p *Project) scratchDir(prefix string) (string, error) {
 	return os.MkdirTemp(filepath.Join(p.Dir, "tmp"), prefix)
 }
 
-// Fetch brings every local branch of the named sandbox into the host
-// repository under refs/remotes/sandbox/NAME/, after verifying the transferred
-// objects and each branch's history. Commits leave the sandbox as a Git bundle
-// created inside its workshop and streamed over `workshop exec`; the host
-// never runs Git against the clone (see docs/adr/0001-isolated-sandbox-clones.md
-// and docs/adr/0002-verified-bundle-fetch.md). Fetches that reach the
-// transfer stage record their outcome in the state's LastFetch.
+// Fetch brings every local branch of the named sandbox into its escrow, after
+// verifying the transferred objects and each branch's history. Commits leave
+// the sandbox as a Git bundle created inside its workshop and streamed over
+// `workshop exec`; the host never runs Git against the clone (see
+// docs/adr/0001-isolated-sandbox-clones.md,
+// docs/adr/0002-verified-bundle-fetch.md and
+// docs/adr/0009-escrow-repository.md). The user's repository gains no ref.
+// Fetches that reach the transfer stage record their outcome in the state's
+// LastFetch.
 func (p *Project) Fetch(name string, ws workshop.Workshop, log Logger) error {
 	name, st, tree, err := p.openSandbox(name)
 	if err != nil {
@@ -189,15 +176,6 @@ func (p *Project) Fetch(name string, ws workshop.Workshop, log Logger) error {
 	}
 
 	// Host checks against the trusted repository.
-	remotes, err := runGit(p.Repo, "remote")
-	if err != nil {
-		return err
-	}
-	for _, remote := range strings.Fields(remotes) {
-		if remote == "sandbox" {
-			return fmt.Errorf("%s has a remote named \"sandbox\"; its remote-tracking refs would collide with %s. Rename it with 'git remote rename sandbox OTHER'", p.Repo, namespacePrefix)
-		}
-	}
 	if !hasCommit(p.Repo, st.Base) {
 		return fmt.Errorf("the base commit %s of sandbox %q no longer exists in %s", shortSHA(st.Base), name, p.Repo)
 	}
@@ -216,23 +194,23 @@ func (p *Project) Fetch(name string, ws workshop.Workshop, log Logger) error {
 	if err != nil {
 		return err
 	}
-	common, err := runGit(p.Repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	objFmt = strings.TrimSpace(objFmt)
+
+	esc, err := p.ensureEscrow(name, st.Base)
 	if err != nil {
 		return err
 	}
-	objFmt = strings.TrimSpace(objFmt)
-	common = strings.TrimSpace(common)
 
-	if err := p.fetchBundle(name, st, pw, exclusions, objFmt, common, log); err != nil {
+	if err := p.fetchBundle(name, st, pw, exclusions, objFmt, esc, log); err != nil {
 		return p.recordFailedFetch(name, err)
 	}
 	return nil
 }
 
-// fetchBundle transfers, verifies, and records the sandbox's branches once
-// Fetch's preconditions hold. Its errors are recorded as the last fetch
-// outcome.
-func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclusions []string, objFmt, common string, log Logger) error {
+// fetchBundle transfers, verifies, and records the sandbox's branches into the
+// escrow once Fetch's preconditions hold. Its errors are recorded as the last
+// fetch outcome.
+func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclusions []string, objFmt, esc string, log Logger) error {
 	tmp, err := p.scratchDir("fetch-" + name + "-")
 	if err != nil {
 		return err
@@ -256,20 +234,22 @@ func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclu
 	}
 
 	// Unpack the untrusted bundle into a scratch quarantine repository that
-	// borrows the host's objects, and only fetch from there: Git before 2.46
+	// borrows the escrow's objects, and only fetch from there: Git before 2.46
 	// skips fsck when fetching from a bundle file, but not from a repository.
 	q := filepath.Join(tmp, "quarantine.git")
-	if _, err := runGit("", "init", "--quiet", "--bare", "--object-format="+objFmt, q); err != nil {
+	if _, err := runGit("", "-c", "core.hooksPath=/dev/null", "init", "--quiet", "--bare", "--object-format="+objFmt, q); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Join(q, "objects", "info"), 0o700); err != nil {
 		return err
 	}
 	alternates := filepath.Join(q, "objects", "info", "alternates")
-	if err := os.WriteFile(alternates, []byte(filepath.Join(common, "objects")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(alternates, []byte(filepath.Join(esc, ".git", "objects")+"\n"), 0o600); err != nil {
 		return err
 	}
-	if _, err := runGit(q, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", bundlePath, "+refs/heads/*:refs/heads/*"); err != nil {
+	// The quarantine is my-workshop's own scratch repository: disable the
+	// user's global hooks so the untrusted bundle never runs them.
+	if _, err := runGit(q, "-c", "core.hooksPath=/dev/null", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", bundlePath, "+refs/heads/*:refs/heads/*"); err != nil {
 		return fmt.Errorf("sandbox %q sent a bundle that could not be read: %s", name, sanitize(err.Error()))
 	}
 	out, err := runGit(q, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/")
@@ -284,21 +264,21 @@ func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclu
 		return fmt.Errorf("could not create a bundle in sandbox %q: the sandbox has no branches", name)
 	}
 
-	// Fetch the objects from the quarantine with fsck forced on, whatever the
-	// host's Git version.
+	// Fetch the objects from the quarantine into the escrow with fsck forced
+	// on, whatever the host's Git version.
 	args := []string{"-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true",
 		"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", q}
 	for _, h := range heads {
 		args = append(args, "refs/heads/"+h.Branch)
 	}
-	if _, err := runGit(p.Repo, args...); err != nil {
+	if _, err := runGit(esc, args...); err != nil {
 		return fmt.Errorf("objects from sandbox %q failed verification: %s", name, sanitize(err.Error()))
 	}
 
 	// Every branch must still contain the base commit; otherwise all-or-nothing.
 	var dropped []head
 	for _, h := range heads {
-		ok, err := isAncestor(p.Repo, st.Base, h.Tip)
+		ok, err := isAncestor(esc, st.Base, h.Tip)
 		if err != nil {
 			return err
 		}
@@ -330,12 +310,11 @@ func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclu
 
 	// Build the report before moving any ref, so a git log failure aborts the
 	// fetch with nothing changed.
-	lines := []string{fmt.Sprintf("Fetched sandbox %s (base %s) into %s%s/:", name, shortSHA(st.Base), namespacePrefix, name)}
+	lines := []string{fmt.Sprintf("Fetched sandbox %s (base %s) into its escrow %s:", name, shortSHA(st.Base), esc)}
 	current := make(map[string]bool, len(heads))
 	for _, h := range heads {
 		current[h.Branch] = true
-		ref := p.namespaceRef(name, h.Branch)
-		out, err := runGit(p.Repo, "-c", "log.showSignature=false", "log", "--no-color", "--format="+logFormat, st.Base+".."+h.Tip)
+		out, err := runGit(esc, "-c", "log.showSignature=false", "log", "--no-color", "--format="+logFormat, st.Base+".."+h.Tip)
 		if err != nil {
 			return err
 		}
@@ -348,7 +327,7 @@ func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclu
 		case prev == h.Tip:
 			state = "unchanged"
 		default:
-			if ok, err := isAncestor(p.Repo, prev, h.Tip); err == nil && ok {
+			if ok, err := isAncestor(esc, prev, h.Tip); err == nil && ok {
 				state = "updated"
 			} else {
 				state = fmt.Sprintf("rewritten since the last fetch (was %s)", shortSHA(prev))
@@ -360,9 +339,9 @@ func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclu
 		} else if len(commits) == 1 {
 			count = "1 commit since the base"
 		}
-		lines = append(lines, sanitize("  "+displayRef(ref)+": "+state+", "+count))
+		lines = append(lines, sanitize("  "+h.Branch+": "+state+", "+count))
 		if strings.HasPrefix(state, "rewritten") {
-			lines = append(lines, "    compare with: git range-diff "+shortSHA(prev)+"..."+shortSHA(h.Tip))
+			lines = append(lines, "    compare with: git -C "+shellQuote(esc)+" range-diff "+shortSHA(prev)+"..."+shortSHA(h.Tip))
 		}
 		for _, c := range commits {
 			flags := ""
@@ -386,8 +365,7 @@ func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclu
 	}
 	sort.Strings(kept)
 	for _, branch := range kept {
-		ref := p.namespaceRef(name, branch)
-		lines = append(lines, sanitize("  "+displayRef(ref)+": no longer in the sandbox; kept at "+shortSHA(st.Fetched[branch])))
+		lines = append(lines, sanitize("  "+branch+": no longer in the sandbox; kept in the escrow at "+shortSHA(st.Fetched[branch])))
 	}
 	if email == "" {
 		lines = append(lines, "Note: user.email is not set in "+p.Repo+", so commit authors and committers were not checked.")
@@ -396,10 +374,17 @@ func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclu
 	// Move the refs in one atomic transaction.
 	var input strings.Builder
 	for _, h := range heads {
-		input.WriteString("update " + p.namespaceRef(name, h.Branch) + " " + h.Tip + "\n")
+		input.WriteString("update refs/heads/" + h.Branch + " " + h.Tip + "\n")
 	}
-	if _, err := runGitInput(p.Repo, input.String(), "update-ref", "-m", "my-workshop: fetch from sandbox "+name, "--stdin"); err != nil {
-		return fmt.Errorf("could not update %s%s/ in %s: %s", namespacePrefix, name, p.Repo, sanitize(err.Error()))
+	input.WriteString("update " + escrowBaseRef + " " + st.Base + "\n")
+	if _, err := runGitInput(esc, input.String(), "update-ref", "-m", "my-workshop: fetch from sandbox "+name, "--stdin"); err != nil {
+		return fmt.Errorf("could not update the escrow %s: %s", esc, sanitize(err.Error()))
+	}
+
+	if note, err := p.checkoutEscrow(esc, name, st.Base, current); err != nil {
+		return err
+	} else if note != "" {
+		lines = append(lines, note)
 	}
 
 	if st.Fetched == nil {
@@ -432,69 +417,4 @@ func (p *Project) recordFailedFetch(name string, fetchErr error) error {
 		return fmt.Errorf("%w\n(the failed fetch could not be recorded for 'my-workshop status': %v)", fetchErr, err)
 	}
 	return fetchErr
-}
-
-// checkFetched refuses deletion when the sandbox may hold work the host does
-// not have: a branch tip that is not already in the host repository and an
-// ancestor of the base, a fetched tip, or a pushed tip, or a dirty working
-// tree. The listing comes from inside the workshop, so it is untrusted; a
-// lying sandbox can only cause its own work to be deleted.
-func (p *Project) checkFetched(name string, st State, pw workshop.Workshop) error {
-	refuse := func(detail string) error {
-		return fmt.Errorf("cannot check sandbox %q for unfetched work: %s\nRe-run with --force to delete it anyway.", name, detail)
-	}
-
-	var refs bytes.Buffer
-	if err := pw.ExecTo(&refs, "git", "-C", "/project", "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/"); err != nil {
-		return refuse(fmt.Sprintf("listing its branches failed: %s", sanitize(err.Error())))
-	}
-	heads, err := parseHeads(refs.String())
-	if err != nil {
-		return refuse(fmt.Sprintf("its branch listing was not understood: %s", err))
-	}
-
-	known := make([]string, 0, len(st.Fetched)+len(st.Pushed)+1)
-	known = append(known, st.Base)
-	for _, tip := range st.Fetched {
-		known = append(known, tip)
-	}
-	for _, tip := range st.Pushed {
-		known = append(known, tip)
-	}
-	var unfetched []head
-	for _, h := range heads {
-		fetched := hasCommit(p.Repo, h.Tip)
-		if fetched {
-			fetched = false
-			for _, k := range known {
-				if ok, err := isAncestor(p.Repo, h.Tip, k); err == nil && ok {
-					fetched = true
-					break
-				}
-			}
-		}
-		if !fetched {
-			unfetched = append(unfetched, h)
-		}
-	}
-
-	var status bytes.Buffer
-	if err := pw.ExecTo(&status, "git", "-C", "/project", "status", "--porcelain"); err != nil {
-		return refuse(fmt.Sprintf("checking its working tree failed: %s", sanitize(err.Error())))
-	}
-	dirty := strings.TrimSpace(status.String()) != ""
-
-	if len(unfetched) == 0 && !dirty {
-		return nil
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Sandbox %q has work that has not been fetched:", name)
-	for _, h := range unfetched {
-		fmt.Fprintf(&b, "\n  branch %s (%s) has commits that have not been fetched", sanitize(h.Branch), shortSHA(h.Tip))
-	}
-	if dirty {
-		b.WriteString("\n  the working tree has uncommitted changes or untracked files")
-	}
-	fmt.Fprintf(&b, "\nFetch commits with 'my-workshop changes pull %s', or re-run with --force to delete it anyway.", name)
-	return errors.New(b.String())
 }

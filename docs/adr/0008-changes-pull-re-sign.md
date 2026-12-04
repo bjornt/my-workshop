@@ -1,6 +1,7 @@
 # ADR 0008: `changes pull --re-sign` re-creates agent commits under the user's signature
 
 - Status: Accepted
+- Superseded in part by: [ADR 0009](0009-escrow-repository.md) (where fetched work lands)
 - Date: 2026-11-22
 
 ## Context

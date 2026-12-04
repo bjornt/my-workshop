@@ -107,6 +107,16 @@ func plantSentinel(t *testing.T, tree, sentinel string) {
 	}
 }
 
+// escrowHeads returns the escrow's branch refs, or "" when there is no escrow.
+func escrowHeads(t *testing.T, p *Project, name string) string {
+	t.Helper()
+	esc := p.EscrowDir(name)
+	if _, err := os.Lstat(filepath.Join(esc, ".git")); os.IsNotExist(err) {
+		return ""
+	}
+	return strings.TrimSpace(gitenv.RunGit(t, esc, "for-each-ref", "refs/heads/"))
+}
+
 // assertTmpEmpty verifies that the project's fetch scratch directory holds no
 // entries, so a fetch leaves no temporary data behind.
 func assertTmpEmpty(t *testing.T, p *Project) {
@@ -120,7 +130,7 @@ func assertTmpEmpty(t *testing.T, p *Project) {
 	}
 }
 
-func TestFetchImportsBranchesAndLeavesHostUntouched(t *testing.T) {
+func TestFetchLandsInEscrowAndLeavesHostUntouched(t *testing.T) {
 	p, fake, tree := fetchProject(t)
 	agentCommit(t, tree, "a.txt", "a\n", "a")
 	agentCommit(t, tree, "b.txt", "b\n", "b")
@@ -141,31 +151,46 @@ func TestFetchImportsBranchesAndLeavesHostUntouched(t *testing.T) {
 
 	tipOne := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "sandbox/one"))
 	tipSpike := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "spike"))
-	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "refs/remotes/sandbox/one/sandbox/one")); got != tipOne {
-		t.Fatalf("sandbox/one ref = %q, want tree tip %q", got, tipOne)
+	esc := p.EscrowDir("one")
+	if got := strings.TrimSpace(gitenv.RunGit(t, esc, "rev-parse", "sandbox/one")); got != tipOne {
+		t.Fatalf("escrow sandbox/one = %q, want tree tip %q", got, tipOne)
 	}
-	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "refs/remotes/sandbox/one/spike")); got != tipSpike {
-		t.Fatalf("spike ref = %q, want tree tip %q", got, tipSpike)
+	if got := strings.TrimSpace(gitenv.RunGit(t, esc, "rev-parse", "spike")); got != tipSpike {
+		t.Fatalf("escrow spike = %q, want tree tip %q", got, tipSpike)
 	}
+	if got := strings.TrimSpace(gitenv.RunGit(t, esc, "rev-parse", "@{upstream}")); got != st.Base {
+		t.Fatalf("escrow @{upstream} = %q, want the base %q", got, st.Base)
+	}
+	if got := strings.TrimSpace(gitenv.RunGit(t, esc, "rev-parse", "--abbrev-ref", "HEAD")); got != "sandbox/one" {
+		t.Fatalf("escrow HEAD = %q, want sandbox/one", got)
+	}
+	if out := gitenv.RunGit(t, esc, "status", "--porcelain"); strings.TrimSpace(out) != "" {
+		t.Fatalf("escrow working tree should be clean, got %q", out)
+	}
+	mustExist(t, filepath.Join(esc, "a.txt"))
 	if after := hostRefs(t); after != before {
 		t.Fatalf("host state changed:\nbefore: %q\nafter:  %q", before, after)
+	}
+	if out := strings.TrimSpace(gitenv.RunGit(t, ".", "for-each-ref", "refs/remotes/")); out != "" {
+		t.Fatalf("the host should have no refs/remotes/ refs, got %q", out)
 	}
 	if _, err := os.Stat(filepath.Join(".", ".git", "FETCH_HEAD")); !os.IsNotExist(err) {
 		t.Fatalf("FETCH_HEAD should not exist (err = %v)", err)
 	}
 
 	out := strings.Join(*logs, "\n")
-	if got := logLine(*logs, "sandbox/one/sandbox/one:"); got != "" && !strings.Contains(got, "sandbox/one/sandbox/one: new, 2 commits since the base") {
-		t.Fatalf("branch line = %q, want 'new, 2 commits since the base'", got)
-	} else if got == "" {
-		t.Fatalf("logs should contain the sandbox/one branch line, got:\n%s", out)
+	if got := logLine(*logs, "into its escrow"); got == "" || !strings.HasPrefix(got, "Fetched sandbox one (base ") {
+		t.Fatalf("report header = %q, want it to start 'Fetched sandbox one (base ' and name the escrow; logs:\n%s", got, out)
 	}
-	if got := logLine(*logs, "sandbox/one/spike:"); !strings.Contains(got, "sandbox/one/spike: new, 1 commit since the base") {
+	if got := logLine(*logs, "sandbox/one:"); !strings.Contains(got, "sandbox/one: new, 2 commits since the base") {
+		t.Fatalf("branch line = %q, want 'new, 2 commits since the base'", got)
+	}
+	if got := logLine(*logs, "spike:"); !strings.Contains(got, "spike: new, 1 commit since the base") {
 		t.Fatalf("spike line = %q, want 'new, 1 commit since the base'", got)
 	}
-	reflog := gitenv.RunGit(t, ".", "reflog", "show", "refs/remotes/sandbox/one/spike")
+	reflog := gitenv.RunGit(t, esc, "reflog", "show", "refs/heads/spike")
 	if !strings.Contains(reflog, "my-workshop: fetch from sandbox one") {
-		t.Fatalf("reflog should record the fetch message, got:\n%s", reflog)
+		t.Fatalf("escrow reflog should record the fetch message, got:\n%s", reflog)
 	}
 	st, err = p.load("one")
 	if err != nil {
@@ -217,13 +242,13 @@ func TestFetchStatesAcrossFetches(t *testing.T) {
 		t.Fatalf("second fetch: %v", err)
 	}
 	out := strings.Join(*logs, "\n")
-	if got := logLine(*logs, "sandbox/one/sandbox/one:"); !strings.Contains(got, "sandbox/one/sandbox/one: updated") {
+	if got := logLine(*logs, "sandbox/one:"); !strings.Contains(got, "sandbox/one: updated") {
 		t.Fatalf("branch line = %q, want 'updated'", got)
 	}
-	if got := logLine(*logs, "sandbox/one/spike:"); !strings.Contains(got, "sandbox/one/spike: rewritten since the last fetch (was ") {
+	if got := logLine(*logs, "spike:"); !strings.Contains(got, "spike: rewritten since the last fetch (was ") {
 		t.Fatalf("spike line = %q, want 'rewritten since the last fetch'", got)
 	}
-	if !strings.Contains(out, "compare with: git range-diff ") {
+	if !strings.Contains(out, "compare with: git -C ") || !strings.Contains(out, "range-diff ") {
 		t.Fatalf("logs should contain the range-diff hint, got:\n%s", out)
 	}
 
@@ -232,7 +257,7 @@ func TestFetchStatesAcrossFetches(t *testing.T) {
 		t.Fatalf("third fetch: %v", err)
 	}
 	out = strings.Join(*logs, "\n")
-	if !strings.Contains(out, "sandbox/one/sandbox/one: unchanged") || !strings.Contains(out, "sandbox/one/spike: unchanged") {
+	if !strings.Contains(out, "sandbox/one: unchanged") || !strings.Contains(out, "spike: unchanged") {
 		t.Fatalf("third fetch should report unchanged branches, got:\n%s", out)
 	}
 
@@ -241,11 +266,11 @@ func TestFetchStatesAcrossFetches(t *testing.T) {
 	if err := p.Fetch("one", fake, log); err != nil {
 		t.Fatalf("fourth fetch: %v", err)
 	}
-	if got := logLine(*logs, "sandbox/one/spike:"); !strings.Contains(got, "sandbox/one/spike: no longer in the sandbox; kept at ") {
-		t.Fatalf("spike line = %q, want 'kept at'", got)
+	if got := logLine(*logs, "spike:"); !strings.Contains(got, "spike: no longer in the sandbox; kept in the escrow at ") {
+		t.Fatalf("spike line = %q, want 'kept in the escrow at'", got)
 	}
-	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "refs/remotes/sandbox/one/spike")); got == "" {
-		t.Fatal("the kept namespace ref should still exist")
+	if got := strings.TrimSpace(gitenv.RunGit(t, p.EscrowDir("one"), "rev-parse", "--verify", "refs/heads/spike")); got == "" {
+		t.Fatal("the kept escrow branch should still exist")
 	}
 }
 
@@ -326,8 +351,11 @@ func TestFetchRejectsRewrittenHistory(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "do not contain its base commit") || !strings.Contains(err.Error(), "sandbox/one") {
 			t.Fatalf("expected the base rejection, got: %v", err)
 		}
-		if out := strings.TrimSpace(gitenv.RunGit(t, ".", "for-each-ref", "refs/remotes/sandbox/")); out != "" {
-			t.Fatalf("no namespace refs should exist, got %q", out)
+		if out := escrowHeads(t, p, "one"); out != "" {
+			t.Fatalf("the escrow should have no branch refs, got %q", out)
+		}
+		if out := strings.TrimSpace(gitenv.RunGit(t, ".", "for-each-ref", "refs/remotes/")); out != "" {
+			t.Fatalf("the host should have no refs/remotes/ refs, got %q", out)
 		}
 		st, err := p.load("one")
 		if err != nil {
@@ -348,8 +376,11 @@ func TestFetchRejectsRewrittenHistory(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "do not contain its base commit") {
 			t.Fatalf("expected the base rejection, got: %v", err)
 		}
-		if out := strings.TrimSpace(gitenv.RunGit(t, ".", "for-each-ref", "refs/remotes/sandbox/")); out != "" {
-			t.Fatalf("no namespace refs should exist, got %q", out)
+		if out := escrowHeads(t, p, "one"); out != "" {
+			t.Fatalf("the escrow should have no branch refs, got %q", out)
+		}
+		if out := strings.TrimSpace(gitenv.RunGit(t, ".", "for-each-ref", "refs/remotes/")); out != "" {
+			t.Fatalf("the host should have no refs/remotes/ refs, got %q", out)
 		}
 		st, err := p.load("one")
 		if err != nil {
@@ -384,8 +415,11 @@ func TestFetchRejectsCorruptObjects(t *testing.T) {
 	if err := cmd.Run(); err == nil {
 		t.Fatal("the rejected object must not be stored in the host repository")
 	}
-	if out := strings.TrimSpace(gitenv.RunGit(t, ".", "for-each-ref", "refs/remotes/sandbox/")); out != "" {
-		t.Fatalf("no namespace refs should exist, got %q", out)
+	if out := escrowHeads(t, p, "one"); out != "" {
+		t.Fatalf("the escrow should have no branch refs, got %q", out)
+	}
+	if out := strings.TrimSpace(gitenv.RunGit(t, ".", "for-each-ref", "refs/remotes/")); out != "" {
+		t.Fatalf("the host should have no refs/remotes/ refs, got %q", out)
 	}
 }
 
@@ -415,13 +449,14 @@ func TestFetchMissingTree(t *testing.T) {
 	}
 }
 
-func TestFetchRejectsSandboxRemote(t *testing.T) {
-	p, fake, _ := fetchProject(t)
+func TestFetchIgnoresSandboxRemote(t *testing.T) {
+	p, fake, tree := fetchProject(t)
 	gitenv.RunGit(t, ".", "remote", "add", "sandbox", "/nowhere")
+	agentCommit(t, tree, "a.txt", "a\n", "a")
 
-	err := p.Fetch("one", fake, noopLogger)
-	if err == nil || !strings.Contains(err.Error(), `remote named "sandbox"`) {
-		t.Fatalf("expected the remote collision error, got: %v", err)
+	log, _ := capture()
+	if err := p.Fetch("one", fake, log); err != nil {
+		t.Fatalf("a remote named sandbox should not block a fetch: %v", err)
 	}
 }
 
@@ -485,8 +520,16 @@ func TestSandboxCommandsNeverRunHostGit(t *testing.T) {
 	if _, err := os.Lstat(sentinel); !os.IsNotExist(err) {
 		t.Fatalf("sentinel appeared during status: %v", err)
 	}
-	if err := p.Delete("one", false, fake, log); err != nil {
-		t.Fatalf("Delete: %v", err)
+	// The fetched commit is not integrated, so a plain delete refuses; the
+	// refusal itself must not run host Git in the clone. Then --force deletes.
+	if err := p.Delete("one", false, fake, log); err == nil {
+		t.Fatal("delete without force should refuse un-integrated fetched work")
+	}
+	if _, err := os.Lstat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("sentinel appeared during the delete check: %v", err)
+	}
+	if err := p.Delete("one", true, fake, log); err != nil {
+		t.Fatalf("Delete --force: %v", err)
 	}
 	if _, err := os.Lstat(sentinel); !os.IsNotExist(err) {
 		t.Fatalf("sentinel appeared during delete: %v", err)

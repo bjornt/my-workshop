@@ -27,15 +27,18 @@ func (p *Project) reSignPreflight(name string, st State) (string, error) {
 	return branch, nil
 }
 
-// reSignIntegrate replaces integrate when --re-sign is requested. It resolves
-// the sandbox's main branch, refuses merge commits and unsafe branch tips,
-// builds a signed chain from the sandbox's commits, moves the branch to the
-// signed tip, and records it.
+// reSignIntegrate replaces integrate when --re-sign is requested. It imports
+// the sandbox's main branch from the escrow, refuses merge commits and unsafe
+// branch tips, builds a signed chain from the sandbox's commits, moves the
+// branch to the signed tip, and records it.
 func (p *Project) reSignIntegrate(name, branch string, st State, opts PullOptions, log Logger) (integrateResult, error) {
-	// 1. Resolve the sandbox main tip.
-	tip, err := resolveCommit(p.Repo, p.namespaceRef(name, "sandbox/"+name))
+	// 1. Import the sandbox main tip from the escrow.
+	tip, err := p.importEscrowBranch(name, "sandbox/"+name)
 	if err != nil {
-		return integrateResult{}, fmt.Errorf("--re-sign needs the sandbox's main branch: sandbox %q has no branch %q", name, "sandbox/"+name)
+		if errors.Is(err, errNoEscrowBranch) {
+			return integrateResult{}, fmt.Errorf("--re-sign needs the sandbox's main branch: sandbox %q has no branch %q", name, "sandbox/"+name)
+		}
+		return integrateResult{}, err
 	}
 
 	// 2. Merge check.
@@ -44,8 +47,7 @@ func (p *Project) reSignIntegrate(name, branch string, st State, opts PullOption
 		return integrateResult{}, err
 	}
 	if strings.TrimSpace(merges) != "" {
-		src := displayRef(p.namespaceRef(name, "sandbox/"+name))
-		return integrateResult{}, fmt.Errorf("refusing to re-sign: the chain %s..%s contains merge commits; re-sign by hand:\n  git checkout -B re-sign %s\n  git rebase -S --force-rebase --rebase-merges --onto %s %s re-sign\n  git checkout %s && git reset --hard re-sign", shortSHA(st.Base), src, src, shortSHA(st.Base), shortSHA(st.Base), branch)
+		return integrateResult{}, fmt.Errorf("refusing to re-sign: the chain %s..%s contains merge commits; re-sign by hand:\n  git checkout -B re-sign %s\n  git rebase -S --force-rebase --rebase-merges --onto %s %s re-sign\n  git checkout %s && git reset --hard re-sign", shortSHA(st.Base), shortSHA(tip), shortSHA(tip), shortSHA(st.Base), shortSHA(st.Base), branch)
 	}
 
 	// 3. Guard.
@@ -55,8 +57,7 @@ func (p *Project) reSignIntegrate(name, branch string, st State, opts PullOption
 	}
 	cur := strings.TrimSpace(curOut)
 	if cur != st.Base && (st.SignedTip == "" || cur != st.SignedTip) {
-		src := displayRef(p.namespaceRef(name, "sandbox/"+name))
-		return integrateResult{}, fmt.Errorf("refusing to re-sign branch %q: its tip %s is neither the sandbox's base nor the recorded signed tip, so moving it could discard your own commits; re-sign by hand:\n  git checkout -B re-sign %s\n  git rebase -S --force-rebase --onto %s %s re-sign\n  git checkout %s && git reset --hard re-sign", branch, shortSHA(cur), src, shortSHA(st.Base), shortSHA(st.Base), branch)
+		return integrateResult{}, fmt.Errorf("refusing to re-sign branch %q: its tip %s is neither the sandbox's base nor the recorded signed tip, so moving it could discard your own commits; re-sign by hand:\n  git checkout -B re-sign %s\n  git rebase -S --force-rebase --onto %s %s re-sign\n  git checkout %s && git reset --hard re-sign", branch, shortSHA(cur), shortSHA(tip), shortSHA(st.Base), shortSHA(st.Base), branch)
 	}
 
 	// 4. Empty chain.
@@ -75,6 +76,7 @@ func (p *Project) reSignIntegrate(name, branch string, st State, opts PullOption
 			return integrateResult{}, err
 		}
 		newSt.SignedTip = ""
+		newSt.SignedFrom = ""
 		if err := p.save(newSt); err != nil {
 			return integrateResult{}, err
 		}
@@ -129,6 +131,7 @@ func (p *Project) reSignIntegrate(name, branch string, st State, opts PullOption
 		return integrateResult{}, err
 	}
 	newSt.SignedTip = signedTip
+	newSt.SignedFrom = tip
 	if err := p.save(newSt); err != nil {
 		return integrateResult{}, err
 	}

@@ -120,6 +120,10 @@ type State struct {
 	// SignedTip is the branch tip recorded by 'changes pull --re-sign';
 	// "" until one succeeds. It belongs to the --force reset guard.
 	SignedTip string `json:"signed_tip,omitempty"`
+	// SignedFrom is the sandbox tip that the recorded SignedTip was built from;
+	// "" when no signed tip is recorded. The delete check treats commits up to
+	// it as integrated, because their signed copies are.
+	SignedFrom string `json:"signed_from,omitempty"`
 	// LastFetch is the outcome of the last fetch that got as far as
 	// transferring the sandbox's branches; nil before the first one.
 	LastFetch *FetchResult `json:"last_fetch,omitempty"`

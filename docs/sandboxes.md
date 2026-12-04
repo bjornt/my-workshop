@@ -52,7 +52,8 @@ my-workshop sandbox create [NAME] [--from REF] [--base IMAGE]
 my-workshop sandbox list
 my-workshop sandbox switch NAME
 my-workshop sandbox delete NAME [--force]
-my-workshop changes pull [NAME] [--force|--re-sign|--no-integrate] [--commits-only]
+my-workshop changes fetch [NAME]
+my-workshop changes pull [NAME] [--force|--re-sign] [--commits-only]
 my-workshop changes push [NAME [REF...]] [--force]
 my-workshop changes pull [NAME] --paths [--force] [PATH...]
 my-workshop changes push [NAME] --paths [--force] [PATH...]
@@ -221,7 +222,7 @@ and `info NAME` for the detailed status of one sandbox.
 
 `my-workshop remove [NAME] [--force]` deletes the resolved sandbox with the
 semantics of [`sandbox delete`](#deleting-a-sandbox): without `--force` it
-refuses while any branch tip is unfetched or the working tree is dirty; with
+refuses while any branch tip is not integrated or the working tree is dirty; with
 `--force` it deletes regardless. The plumbing keeps `sandbox delete NAME`.
 
 ## The plumbing
@@ -280,62 +281,82 @@ basename, later projects get a short hash suffix in their directory names.
 ## Pulling work from a sandbox
 
 `my-workshop changes pull [NAME]` fetches every local branch of a sandbox into
-your repository, integrates the sandbox's main branch (`sandbox/NAME`) into
-the branch you are on, and then copies the sandbox's working-tree state.
+its **escrow** — a separate Git repository outside your checkout — integrates
+the sandbox's main branch (`sandbox/NAME`) into the branch you are on, and then
+copies the sandbox's working-tree state.
 `NAME` defaults to the [resolved sandbox](#branches-and-sandboxes) (the
 current branch's sandbox, then the active one). The first argument `changes`
 selects this command family, so a workshop YAML literally named `changes` must
 be written as `./changes` for the deprecated bare command. `my-workshop git …`
-is gone: `my-workshop git fetch` and `my-workshop git push` fail with a
-pointer to `changes pull` and `changes push`.
+is gone: `my-workshop git fetch` now points at `my-workshop changes fetch`, and
+`my-workshop git push` at `changes push`.
 
 The command has three steps. The **fetch** is today's verified bundle
-transfer, unchanged: every sandbox branch lands under
-`refs/remotes/sandbox/NAME/`, all-or-nothing, with the base rule enforced and
-every commit flagged. The **integrate** then moves your branch, but only when
-the sandbox belongs to it (see [Integrate](#integrate) below). The
-**working-state step** then copies the sandbox's staged edits, unstaged edits,
-and untracked files (see [Working-state step](#working-state-step)). Reviewing
-before anything lands on your branch is `changes pull --no-integrate`, and
-`changes pull --commits-only` skips the working-state step. The
-`refs/remotes/sandbox/NAME/` namespace keeps its jobs — verified landing
-zone, audit trail, stacks, undo — but the common flow never types it.
+transfer, unchanged except for where it lands: every sandbox branch lands in
+the escrow, all-or-nothing, with the base rule enforced and every commit
+flagged. The **integrate** then moves your branch, but only when the sandbox
+belongs to it (see [Integrate](#integrate) below), sourcing the sandbox tip
+from the escrow. The **working-state step** then copies the sandbox's staged
+edits, unstaged edits, and untracked files (see
+[Working-state step](#working-state-step)). `changes pull --commits-only`
+skips the working-state step.
+
+Reviewing before anything lands on your branch is
+`my-workshop changes fetch [NAME]`: it runs the same verified fetch into the
+escrow and prints the escrow's path as its only standard-output line. The
+escrow is a normal Git repository with a working tree, so plain Git and
+Git-aware tools can inspect the agent's work before it integrates:
+
+```sh
+git -C "$(my-workshop changes fetch)" log -p @{upstream}..
+```
+
+`@{upstream}` of `sandbox/NAME` is the sandbox's trusted base, so
+`@{upstream}..` is exactly the agent's commits. `changes pull --no-integrate`
+is gone; its job is `changes fetch`. The old flag is a usage error:
+`'--no-integrate' was replaced by 'my-workshop changes fetch'`.
 
 ### The verified fetch step
 
 ```console
-$ my-workshop changes pull
-+ workshop list --project /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login --no-headers
+$ my-workshop changes fetch
 Bundling the branches of sandbox fix-login inside its workshop
-Fetched sandbox fix-login (base 1a2b3c4) into refs/remotes/sandbox/fix-login/:
-  sandbox/fix-login/sandbox/fix-login: new, 3 commits since the base
+Fetched sandbox fix-login (base 1a2b3c4) into its escrow /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/sandboxes/fix-login/escrow:
+  sandbox/fix-login: new, 2 commits since the base
     e4f5a6b Fix login redirect
-    9c8d7e6 Merge branch 'parser' into sandbox/fix-login [merge]
     5d6e7f8 Add parser test [author: Bot <bot@example.com>]
-  sandbox/fix-login/spike: rewritten since the last fetch (was 7a8b9c0), 1 commit since the base
-    compare with: git range-diff 7a8b9c0...0a1b2c3
+  spike: rewritten since the last fetch (was 7a8b9c0), 1 commit since the base
+    compare with: git -C '/home/me/.local/share/my-workshop/projects/app-5d41402abc4b/sandboxes/fix-login/escrow' range-diff 7a8b9c0...0a1b2c3
     0a1b2c3 Try a different parser
-  sandbox/fix-login/old-idea: no longer in the sandbox; kept at 2b3c4d5
-Integrated into fix-login: fast-forwarded to e4f5a6b (3 commits)
-undo with: git reset --hard 1a2b3c4
+  old-idea: no longer in the sandbox; kept in the escrow at 2b3c4d5
+/home/me/.local/share/my-workshop/projects/app-5d41402abc4b/sandboxes/fix-login/escrow
 ```
 
-- The fetch step moves only the namespace: branch `B` of sandbox `NAME` lands
-  at `refs/remotes/sandbox/NAME/B`, which Git shows and accepts as
-  `sandbox/NAME/B`. No host branch, tag, `HEAD`, index, or working-tree file
-  changes and `FETCH_HEAD` is not written; each ref update is recorded in the
-  reflog as `my-workshop: fetch from sandbox NAME`. The integrate step is what
-  moves your branch.
+Everything except the last line goes to standard error; the last line is the
+only standard output. `changes pull` prints the same report to its usual
+output and then integrates.
+
+- The fetch step changes nothing in your repository: it writes only the
+  escrow, which lives outside your checkout. Branch `B` of sandbox `NAME`
+  becomes local branch `B` of the escrow, and `FETCH_HEAD` is not written;
+  each ref update is recorded in the escrow's reflog as
+  `my-workshop: fetch from sandbox NAME`. The integrate step is what moves
+  your branch.
+- The escrow is a normal repository with a working tree: `sandbox/NAME` is
+  checked out at its fetched tip with a clean working tree, and `@{upstream}`
+  of `sandbox/NAME` is the sandbox's trusted base. When the sandbox has no
+  `sandbox/NAME` branch, the escrow is checked out at the base with a detached
+  `HEAD`, and the report says so.
 - Tags, detached commits, stashes, and other refs are not fetched.
-- A fetch is all or nothing: every branch is checked before any ref moves, and
-  a failed check leaves every host ref unchanged. Unreferenced objects may
-  remain in the host object store until Git's normal garbage collection
-  removes them.
+- A fetch is all or nothing: every branch is checked before any escrow ref
+  moves, and a failed check leaves the escrow unchanged. Unreferenced objects
+  may remain in the escrow until Git's normal garbage collection removes them.
 - Each branch line shows its state relative to the previous successful fetch
   of this sandbox: `new`, `updated` (fast-forwarded), `unchanged`, or
   `rewritten since the last fetch (was OLD)` followed by a
-  `compare with: git range-diff OLD...NEW` hint. The line also reports how
-  many commits the branch has on top of the base.
+  `compare with: git -C ESCROW range-diff OLD...NEW` hint naming the escrow
+  path, quoted so it pastes into a shell. The line also reports how many
+  commits the branch has on top of the base.
 - Below each branch, every commit in `base..tip` is listed newest first, with
   flags worth a closer look: `[merge]` for a commit with more than one parent,
   and `[author: NAME <EMAIL>]` / `[committer: NAME <EMAIL>]` when that
@@ -343,9 +364,9 @@ undo with: git reset --hard 1a2b3c4
   case-insensitively). Without `user.email` the flags are omitted and a final
   note says so.
 - A branch an earlier fetch brought in but that no longer exists in the sandbox
-  keeps its ref, reported as `no longer in the sandbox; kept at SHORT`.
-  my-workshop never deletes refs under `refs/remotes/sandbox/NAME/`; delete
-  them with `git update-ref -d` when you no longer need them.
+  stays in the escrow, reported as
+  `no longer in the sandbox; kept in the escrow at SHORT`. my-workshop never
+  deletes an escrow branch; it is removed with the sandbox.
 - To keep the transfer small, the bundle leaves out history your repository
   already has from before the base: the base's parents and their ancestors. A
   branch whose tip lies entirely in that history is left out of the fetch. If
@@ -377,23 +398,21 @@ undo with: git reset --hard 1a2b3c4
   and committer identities, error output — is printed with control characters
   replaced, so a sandbox cannot inject terminal escape sequences.
 
-Failures — in every case no host ref, base, or fetched tip changes. A
+Failures — in every case no escrow ref, base, or fetched tip changes. A
 failure detected before the transfer starts — the directory is gone, the
-workshop is not `Ready`, the `sandbox` remote, a missing base — is not
-recorded, because it says nothing about the sandbox's contents. Every failure
-after that point — a failed bundle creation, an unreadable bundle, objects
-that fail verification, a branch rejected by the base rule, a ref update
-conflict — is recorded as the sandbox's last fetch outcome, which
-`my-workshop info` shows; the next successful fetch replaces it:
+workshop is not `Ready`, a missing base, an escrow that cannot be created — is
+not recorded, because it says nothing about the sandbox's contents. Every
+failure after that point — a failed bundle creation, an unreadable bundle,
+objects that fail verification, a branch rejected by the base rule, a ref
+update conflict, a checkout that fails after the refs move — is recorded as
+the sandbox's last fetch outcome, which `my-workshop info` shows; the next
+successful fetch replaces it:
 
 - The sandbox's directory is gone:
   `sandbox "NAME" has no directory at PATH; delete it with 'my-workshop sandbox delete NAME'`.
 - The workshop is not `Ready` (for example `Stopped` or `Off`):
   `the workshop of sandbox "NAME" is STATUS; start it with 'workshop start --project PATH' and retry`.
   my-workshop does not start it.
-- Your repository has a remote literally named `sandbox`: its remote-tracking
-  refs would collide with `refs/remotes/sandbox/`; rename it with
-  `git remote rename sandbox OTHER`.
 - The base commit no longer exists in your repository: an error naming the
   base commit.
 - The sandbox has no local branches:
@@ -404,11 +423,15 @@ conflict — is recorded as the sandbox's last fetch outcome, which
 - An object in the bundle fails Git's object checks (`fsck`), for example a
   commit with a malformed author line:
   `objects from sandbox "NAME" failed verification: …`. The bad objects are
-  not stored in your repository.
-- A namespace ref cannot be written, for example because a kept
-  `sandbox/NAME/a` blocks a new branch `a/b`: the error from the ref update;
-  deleting the kept ref with `git update-ref -d refs/remotes/sandbox/NAME/a`
-  resolves it.
+  not stored in the escrow.
+- The escrow cannot be created, for example because the data directory is
+  not writable: the Git error is shown and nothing is recorded, as for the
+  other failures before the transfer.
+- An escrow ref cannot be written, for example because a kept escrow branch
+  `a` blocks a new branch `a/b`: the error from the ref update; deleting the
+  kept branch with `git -C ESCROW branch -D a` resolves it.
+- The escrow cannot be checked out after its refs moved: the error is shown
+  and recorded as the last fetch outcome; the next fetch retries.
 
 Before the fetch, the sandbox's trusted Workshop definition is restored, as
 `sandbox delete` does, so a sandbox cannot break the fetch by deleting,
@@ -416,9 +439,10 @@ replacing, symlinking, or adding definition files.
 
 Under the hood, the commits leave the sandbox as a Git bundle created by Git
 inside its workshop and streamed out through `workshop exec`. The host
-unpacks the bundle into a scratch quarantine repository, verifies the objects
-there, and only then moves refs (see
-[ADR 0002](adr/0002-verified-bundle-fetch.md)).
+unpacks the bundle into a scratch quarantine repository that borrows the
+escrow's objects, verifies them there, and only then moves the escrow's refs
+(see [ADR 0002](adr/0002-verified-bundle-fetch.md) and
+[ADR 0009](adr/0009-escrow-repository.md)).
 
 ### Integrate
 
@@ -446,7 +470,7 @@ repository; the sandbox is never invoked for the integrate itself.
   the integrate is refused:
 
   ```text
-  your branch has commits the sandbox does not; integrate by hand (git merge sandbox/fix-login/sandbox/fix-login) or discard your commits and take the sandbox's chain with 'my-workshop changes pull --force'
+  your branch has commits the sandbox does not; integrate by hand (git merge e4f5a6b) or discard your commits and take the sandbox's chain with 'my-workshop changes pull --force'
   ```
 - **`--force`** for a rewritten chain (the agent rebased): resets your branch
   to the sandbox tip, but only when your current tip is the sandbox's recorded
@@ -459,33 +483,32 @@ repository; the sandbox is never invoked for the integrate itself.
   ```
 
   ```text
-  refusing to reset branch "fix-login": its tip de1dbfe is neither the sandbox's base, a fetched tip, nor the recorded signed tip, so resetting could discard your own commits; integrate by hand with 'git merge sandbox/fix-login/sandbox/fix-login'
+  refusing to reset branch "fix-login": its tip de1dbfe is neither the sandbox's base, a fetched tip, nor the recorded signed tip, so resetting could discard your own commits; integrate by hand with 'git merge e4f5a6b'
   ```
 - **Merge failure** (for example your dirty tree blocks the fast-forward):
   Git's own error is shown, the fetch results stand, and re-running the pull
   after committing or stashing re-attempts the integrate.
 
-The namespace is updated and your branch is left untouched — review with plain
-Git — when integrate does not apply. Each case prints one note:
+The escrow is updated and your branch is left untouched — review with plain
+Git — when integrate does not apply. Each case prints one note with a command
+that works on its own:
 
 ```text
-integrate skipped (--no-integrate); review with 'git log -p sandbox/fix-login/sandbox/fix-login'
-integrate skipped: sandbox "fix-login" belongs to branch "fix-login", not "spike"; integrate by hand with 'git merge sandbox/fix-login/sandbox/fix-login'
-integrate skipped: sandbox "oauth-fix" is not tied to a branch; integrate by hand with 'git merge sandbox/oauth-fix/sandbox/oauth-fix'
-integrate skipped: HEAD is detached; integrate by hand with 'git merge sandbox/fix-login/sandbox/fix-login'
+integrate skipped: HEAD is detached; integrate by hand with: git fetch '/home/me/…/sandboxes/fix-login/escrow' sandbox/fix-login && git merge FETCH_HEAD
+integrate skipped: sandbox "oauth-fix" is not tied to a branch; integrate by hand with: git fetch '/home/me/…/sandboxes/oauth-fix/escrow' sandbox/oauth-fix && git merge FETCH_HEAD
+integrate skipped: sandbox "fix-login" belongs to branch "fix-login", not "spike"; integrate by hand with: git fetch '/home/me/…/sandboxes/fix-login/escrow' sandbox/fix-login && git merge FETCH_HEAD
 integrate skipped: sandbox "fix-login" has no branch "sandbox/fix-login"
 ```
 
-`--force` and `--no-integrate` together are a usage error
-(`--force and --no-integrate cannot be used together`). `--commits-only`
-skips the working-state step; `--commits-only` and `--paths` together are also
-a usage error (`--commits-only and --paths cannot be used together`).
+`--commits-only` skips the working-state step; `--commits-only` and `--paths`
+together are also a usage error (`--commits-only and --paths cannot be used
+together`).
 
 ### Re-sign
 
 `--re-sign` re-creates the sandbox's commits with your signature and moves
 your branch to the signed tip. It is a third integrate mode: it conflicts with
-`--force` and `--no-integrate`, and has no meaning under `--paths`.
+`--force` and has no meaning under `--paths`.
 
 The command performs the usual verified fetch, then builds the signed chain
 with host Git against your repository only. The sandbox is never invoked for
@@ -494,8 +517,8 @@ author date, and message; the committer and committer date are yours. Every
 commit carries a valid signature from your configured key.
 
 ```text
-Fetched sandbox fix-login (base de1dbfe) into refs/remotes/sandbox/fix-login/:
-  sandbox/fix-login/sandbox/fix-login: new, 2 commits since the base
+Fetched sandbox fix-login (base de1dbfe) into its escrow /home/me/…/sandboxes/fix-login/escrow:
+  sandbox/fix-login: new, 2 commits since the base
     b647084 Address edge case [author: Agent <agent@bot>] [committer: Agent <agent@bot>]
     243a0d7 Add oauth fix [author: Agent <agent@bot>] [committer: Agent <agent@bot>]
 Re-signed 2 commits onto de1dbfe (author preserved; committer and signature yours)
@@ -503,7 +526,8 @@ Integrated into fix-login: reset to 92b3ecf with --re-sign (was de1dbfe)
 undo with: git reset --hard de1dbfe
 ```
 
-The unsigned originals stay in the fetch namespace as the audit trail.
+The unsigned originals stay in the escrow as the audit trail until the sandbox
+is deleted.
 Re-signs are not SHA-stable: re-running on unchanged input produces a new
 signed tip. The first publish is a plain `git push origin fix-login`; after a
 later re-sign round replaces published signed commits, publish with
@@ -525,7 +549,7 @@ else may hold your own commits and is refused:
 
 ```text
 refusing to re-sign branch "fix-login": its tip 48fde31 is neither the sandbox's base nor the recorded signed tip, so moving it could discard your own commits; re-sign by hand:
-  git checkout -B re-sign sandbox/fix-login/sandbox/fix-login
+  git checkout -B re-sign b647084
   git rebase -S --force-rebase --onto de1dbfe de1dbfe re-sign
   git checkout fix-login && git reset --hard re-sign
 ```
@@ -534,8 +558,8 @@ A chain containing merge commits is refused with the manual recipe including
 `--rebase-merges`:
 
 ```text
-refusing to re-sign: the chain de1dbfe..sandbox/fix-login/sandbox/fix-login contains merge commits; re-sign by hand:
-  git checkout -B re-sign sandbox/fix-login/sandbox/fix-login
+refusing to re-sign: the chain de1dbfe..b647084 contains merge commits; re-sign by hand:
+  git checkout -B re-sign b647084
   git rebase -S --force-rebase --rebase-merges --onto de1dbfe de1dbfe re-sign
   git checkout fix-login && git reset --hard re-sign
 ```
@@ -577,8 +601,8 @@ given, `changes pull` brings the sandbox's uncommitted work, in order:
 3. **Untracked files**, through the verified bundle transport, unchanged.
 
 ```text
-Fetched sandbox fix-login (base de1dbfe) into refs/remotes/sandbox/fix-login/:
-  sandbox/fix-login/sandbox/fix-login: new, 2 commits since the base
+Fetched sandbox fix-login (base de1dbfe) into its escrow /home/me/…/sandboxes/fix-login/escrow:
+  sandbox/fix-login: new, 2 commits since the base
     92b3ecf Address edge case [author: Agent <agent@bot>] [committer: Agent <agent@bot>]
     243a0d7 Add oauth fix [author: Agent <agent@bot>] [committer: Agent <agent@bot>]
 Integrated into fix-login: fast-forwarded to 92b3ecf (2 commits)
@@ -626,9 +650,9 @@ The untracked half then runs under its own all-or-nothing rules
 its refusal can follow already-applied patches, and re-running with `--force`
 converges because applied patches are recognized instead of re-rejected.
 
-When the integrate step was skipped (`--no-integrate`, detached `HEAD`, an
-untied or cross-branch sandbox, or a missing main branch), the working-state
-step is skipped too, with one line after the integrate note:
+When the integrate step was skipped (detached `HEAD`, an untied or
+cross-branch sandbox, or a missing main branch), the working-state step is
+skipped too, with one line after the integrate note:
 
 ```text
 working-tree state not pulled: your branch is not at the sandbox's tip
@@ -1058,8 +1082,9 @@ absolute path. Each host repository gets its own project directory:
 <data>/my-workshop/
   projects/<repo>-<hash12>/      one per host repository
     project.json                 which sandbox is active
-    sandboxes/<name>/state.json  name, branch, base commit and base ref, definition, created, fetched and pushed tips, last fetch result
+    sandboxes/<name>/state.json  name, branch, base commit and base ref, definition, created, fetched and pushed tips, signed tip, last fetch result
     sandboxes/<name>/definition.yaml   trusted copy of the generated definition
+    sandboxes/<name>/escrow/     the sandbox's escrow repository (created by the first fetch)
     tmp/                         scratch space for transfers, removed after each
     trees/<repo>-<name>/         the clone == Workshop project directory
 ```
@@ -1070,13 +1095,26 @@ alter them. The clones are the only directories mounted into workshops.
 (`fetched`) and of every host ref of the last successful push (`pushed`),
 outside the clone so the agent cannot alter it; branches that no longer exist
 in the sandbox keep their earlier record. Its `pushed` keys are the host refs
-as given (`main`, `origin/main`). It also records the base ref (`base_ref`)
-that `sandbox create --from` named, which the default push targets; a state
+as given (`main`, `origin/main`). It also records the signed tip (`signed_tip`)
+and the sandbox tip that `--re-sign` re-created it from (`signed_from`); the
+delete check counts commits up to `signed_from` as integrated, because their
+signed copies are. The base ref (`base_ref`) that `sandbox create --from`
+named is recorded too, which the default push targets; a state
 file written by an older version with `base_branch` loads as a branch base
 ref and is saved back with `base_ref`. `last_fetch` records when the last
 fetch got as far as transferring
 the sandbox's branches and whether it passed verification or failed, with its
 error; `my-workshop info` reports it.
+
+`sandboxes/<name>/escrow/` is the sandbox's escrow: a normal Git repository
+that the first fetch creates from your repository with `git clone --local`, so
+its objects are hardlinked to yours where the filesystem allows and copied
+once where it does not (a different filesystem). It holds the sandbox's
+fetched branches — each a local branch of the same name, with `sandbox/NAME`
+checked out at its tip and `@{upstream}` at the sandbox's trusted base — plus
+branches that disappeared from the sandbox. Its configuration disables hooks
+and the filesystem monitor and enables object checks on fetch; my-workshop
+writes it and never mounts it into a workshop. It is deleted with the sandbox.
 
 ## Safety rules
 
@@ -1088,6 +1126,14 @@ under the agent's control.
   A clone's Git config and hooks execute on the host; a tampered sandbox
   could run commands there. Git commands that inspect a sandbox run inside
   its workshop.
+- **The escrow is safe for host Git; its files are still agent-authored.**
+  The escrow is my-workshop's own repository, not the sandbox clone:
+  my-workshop writes its `.git`, and its configuration disables hooks and the
+  filesystem monitor, so your global hooks never run in it. Its files are
+  still whatever the sandbox produced, though, so filters configured in your
+  global Git configuration — Git LFS's smudge filter selected by an in-tree
+  `.gitattributes`, for example — run when the escrow checks them out, just as
+  they would after you integrated the commits.
 - **Fetched commits are agent-authored.** `changes pull` verifies object
   integrity and that every branch still contains the base; it does not judge
   intent. Review the flagged commits before merging, building, or running
@@ -1124,31 +1170,40 @@ the sandbox (the current branch's sandbox, then the active one) and deletes it
 with the semantics below. `my-workshop sandbox delete NAME` is the plumbing
 spelling and takes the name explicitly.
 
-`my-workshop sandbox delete NAME` (without `--force`) checks the sandbox from
-inside its workshop and deletes it when nothing would be lost:
+`my-workshop sandbox delete NAME` (without `--force`) checks the sandbox and
+deletes it when nothing would be lost. It reads the branches the sandbox has
+now, from inside its workshop, and the branches in its escrow, on the host, so
+a fetched branch the agent later deleted still counts. A branch tip counts as
+**integrated** when any of these holds:
 
-- every sandbox branch tip is a commit your repository already has and that is
-  an ancestor of (or equal to) the base, a tip recorded by a previous
-  successful fetch, or a tip recorded by a previous successful push of this
-  sandbox; and
-- `git status --porcelain` inside the workshop prints nothing. That means no
-  uncommitted changes and no untracked, non-ignored files — including files
-  that were transferred there with a working-state `changes push`,
-  `changes pull`, or a `--paths` transfer.
+- your repository has the commit and it is reachable from any of your refs —
+  branches, remote-tracking refs, tags, and refs earlier versions fetched
+  under `refs/remotes/sandbox/` all count;
+- your repository has the commit and it is an ancestor of (or equal to) the
+  sandbox's base or a tip recorded by a `changes push` (it is your own work);
+- it is an ancestor of (or equal to) the sandbox tip the last
+  `changes pull --re-sign` re-signed (the signed copies are integrated; the
+  originals stay in the escrow).
+
+The check also requires that `git status --porcelain` inside the workshop
+prints nothing. That means no uncommitted changes and no untracked,
+non-ignored files — including files that were transferred there with a
+working-state `changes push`, `changes pull`, or a `--paths` transfer.
 
 A fresh sandbox that nobody changed can therefore be deleted without
 `--force`. The check needs a running workshop: when it is not `Ready`, delete
 refuses with
-`cannot check sandbox "NAME" for unfetched work because its workshop is STATUS; start it with 'workshop start --project PATH', or re-run with --force to delete it anyway.`
+`cannot check sandbox "NAME" for work that is not integrated because its workshop is STATUS; start it with 'workshop start --project PATH', or re-run with --force to delete it anyway.`
 and never starts it.
 
 Otherwise it refuses and changes nothing:
 
 ```text
-Sandbox "fix-login" has work that has not been fetched:
-  branch sandbox/fix-login (e4f5a6b) has commits that have not been fetched
+Sandbox "fix-login" has work that is not integrated into /home/me/src/app:
+  branch sandbox/fix-login (e4f5a6b) has commits that are not integrated
+  branch spike (0a1b2c3) has commits that are not integrated
   the working tree has uncommitted changes or untracked files
-Fetch commits with 'my-workshop changes pull fix-login', or re-run with --force to delete it anyway.
+Integrate the sandbox's branch with 'my-workshop changes pull fix-login', bring in another branch with: git fetch '/home/me/…/sandboxes/fix-login/escrow' BRANCH:BRANCH, or re-run with --force to delete it anyway.
 ```
 
 With `--force`, my-workshop deletes regardless: it restores the trusted
@@ -1161,9 +1216,12 @@ sandbox. The output is `Deleted sandbox "NAME".`
 
 A stopped workshop is started first (only with `--force`); a never-launched
 workshop (`Off`) is not removed. When the clone directory is already gone,
-nothing can be lost, so deletion succeeds without `--force`. Namespace refs
-and objects fetched from the sandbox stay in your repository after the
-sandbox is deleted.
+deletion no longer always succeeds: it refuses while an escrow branch is not
+integrated, and succeeds otherwise (there is no working tree to check). The
+escrow is deleted with the sandbox. Refs that earlier versions wrote under
+`refs/remotes/sandbox/` stay in your repository, are not read or written for
+integration any more, and still count as integrated for delete; delete them
+with `git update-ref -d` when you no longer need them.
 
 ## Recovery
 
@@ -1218,9 +1276,9 @@ sandbox is deleted.
   the sandbox's branches do not include the latest push of the base ref.
   Rebase or merge them onto `host/REF` inside the workshop, or delete the
   branch, then fetch again.
-- **`changes pull` rejected: a ref update conflict**: a kept namespace ref
-  blocks the update. Delete it with
-  `git update-ref -d refs/remotes/sandbox/NAME/BRANCH` and fetch again.
+- **`changes pull` rejected: a ref update conflict**: a kept escrow branch
+  blocks the update. Delete it with `git -C <escrow> branch -D BRANCH` and
+  fetch again.
 - **`changes pull` says the workshop is not `Ready`**: start it with
   `workshop start --project PATH` and retry; my-workshop does not start it.
 - **`delete --force` could not delete the directory**: files created inside
@@ -1237,8 +1295,8 @@ sandbox is deleted.
 
 ## Limits
 
-- my-workshop fetches commits out of a sandbox into a remote-tracking
-  namespace and pushes host refs into one, and moves staged edits, unstaged
+- my-workshop fetches commits out of a sandbox into its escrow repository and
+  pushes host refs into the sandbox, and moves staged edits, unstaged
   edits, and untracked files in either direction with `changes pull` /
   `changes push` (or untracked files only with `--paths`). Only host branches
   and remote-tracking refs are pushed, and `refs/remotes/host/` is never

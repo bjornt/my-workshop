@@ -447,12 +447,12 @@ func TestChangesDispatch(t *testing.T) {
 		}
 	})
 
-	t.Run("force and no-integrate conflict", func(t *testing.T) {
+	t.Run("no-integrate tombstone", func(t *testing.T) {
 		newSandboxRepo(t, "workshop.yaml")
 		log, _ := logger()
-		err := Run([]string{"changes", "pull", "one", "--force", "--no-integrate"}, fakeworkshop.New(), log)
-		if err == nil || err.Error() != "--force and --no-integrate cannot be used together" {
-			t.Fatalf("expected the conflict error, got: %v", err)
+		err := Run([]string{"changes", "pull", "one", "--no-integrate"}, fakeworkshop.New(), log)
+		if err == nil || err.Error() != "'--no-integrate' was replaced by 'my-workshop changes fetch'" {
+			t.Fatalf("expected the tombstone, got: %v", err)
 		}
 	})
 
@@ -461,15 +461,6 @@ func TestChangesDispatch(t *testing.T) {
 		log, _ := logger()
 		err := Run([]string{"changes", "pull", "one", "--force", "--re-sign"}, fakeworkshop.New(), log)
 		if err == nil || err.Error() != "--force and --re-sign cannot be used together" {
-			t.Fatalf("expected the conflict error, got: %v", err)
-		}
-	})
-
-	t.Run("re-sign and no-integrate conflict", func(t *testing.T) {
-		newSandboxRepo(t, "workshop.yaml")
-		log, _ := logger()
-		err := Run([]string{"changes", "pull", "one", "--re-sign", "--no-integrate"}, fakeworkshop.New(), log)
-		if err == nil || err.Error() != "--re-sign and --no-integrate cannot be used together" {
 			t.Fatalf("expected the conflict error, got: %v", err)
 		}
 	})
@@ -492,7 +483,7 @@ func TestGitTombstones(t *testing.T) {
 		want string
 	}{
 		{"bare", []string{"git"}, "'my-workshop git' was replaced by 'my-workshop changes'; use 'changes pull' and 'changes push'"},
-		{"fetch", []string{"git", "fetch"}, "'my-workshop git fetch' was replaced by 'my-workshop changes pull'"},
+		{"fetch", []string{"git", "fetch"}, "'my-workshop git fetch' was replaced by 'my-workshop changes fetch'"},
 		{"push", []string{"git", "push", "one"}, "'my-workshop git push' was replaced by 'my-workshop changes push'"},
 		{"other", []string{"git", "bogus"}, "'my-workshop git' was replaced by 'my-workshop changes'; use 'changes pull' and 'changes push'"},
 	} {
@@ -535,14 +526,48 @@ func TestChangesPullEndToEnd(t *testing.T) {
 		t.Fatalf("logs should contain the fetch report, got %v", logs())
 	}
 	treeHead := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "HEAD"))
-	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "refs/remotes/sandbox/main/sandbox/main")); got != treeHead {
-		t.Fatalf("host ref = %q, want tree HEAD %q", got, treeHead)
+	if got := strings.TrimSpace(gitenv.RunGit(t, p.EscrowDir("main"), "rev-parse", "sandbox/main")); got != treeHead {
+		t.Fatalf("escrow tip = %q, want tree HEAD %q", got, treeHead)
 	}
 	if !slices.ContainsFunc(logs(), func(l string) bool { return strings.HasPrefix(l, "Integrated into main: fast-forwarded to ") }) {
 		t.Fatalf("logs should contain the integrate line, got %v", logs())
 	}
 	if got := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main")); got != treeHead {
 		t.Fatalf("host main = %q, want tree HEAD %q", got, treeHead)
+	}
+}
+
+func TestChangesFetchPrintsOnlyEscrowPath(t *testing.T) {
+	newSandboxRepo(t, "workshop.yaml")
+	gitenv.CommitFile(t, ".", "README.md", "hi\n") // the base needs a parent for the incremental bundle
+	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
+
+	log, _ := logger()
+	if err := Run([]string{"launch"}, fake, log); err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+
+	p, err := sandbox.OpenProject(".")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	tree := p.TreeDir("main")
+	if err := os.WriteFile(filepath.Join(tree, "a.txt"), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "add", "--", "a.txt")
+	gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-m", "a")
+	tip := strings.TrimSpace(gitenv.RunGit(t, tree, "rev-parse", "sandbox/main"))
+
+	log, logs := logger()
+	if err := Run([]string{"changes", "fetch", "main"}, fake, log); err != nil {
+		t.Fatalf("changes fetch: %v", err)
+	}
+	if got := logs(); !reflect.DeepEqual(got, []string{p.EscrowDir("main")}) {
+		t.Fatalf("logs = %v, want exactly the escrow path", got)
+	}
+	if got := strings.TrimSpace(gitenv.RunGit(t, p.EscrowDir("main"), "rev-parse", "sandbox/main")); got != tip {
+		t.Fatalf("escrow tip = %q, want tree HEAD %q", got, tip)
 	}
 }
 

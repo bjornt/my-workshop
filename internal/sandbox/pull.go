@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -11,7 +12,6 @@ import (
 type PullOptions struct {
 	Force       bool // reset a rewritten chain onto the sandbox tip (guarded)
 	ReSign      bool // re-create the sandbox's commits with your signature and move the branch to the signed tip (guarded)
-	NoIntegrate bool // fetch only; never move the current branch
 	CommitsOnly bool // skip the working-state step after integrating
 }
 
@@ -22,14 +22,15 @@ type integrateResult struct {
 	undo     string // the full undo line, or ""
 }
 
-// Pull fetches the sandbox's branches exactly as Fetch and then integrates the
-// sandbox's main branch (sandbox/NAME) into the current branch when the
-// sandbox belongs to it: fast-forward-only, or a guarded reset with --force.
-// Integrate needs no workshop access — the namespace refs are already in the
-// host repository — and runs host Git against p.Repo only (see
-// docs/adr/0001-isolated-sandbox-clones.md and
-// docs/adr/0006-changes-pull-integrate.md). The fetch step's behavior, output,
-// and state recording are unchanged; only when it succeeds does Pull integrate.
+// Pull fetches the sandbox's branches into its escrow exactly as Fetch and
+// then integrates the sandbox's main branch (sandbox/NAME) into the current
+// branch when the sandbox belongs to it: fast-forward-only, or a guarded reset
+// with --force. Integrate needs no workshop access — the commits come from the
+// escrow — and runs host Git against p.Repo only (see
+// docs/adr/0001-isolated-sandbox-clones.md,
+// docs/adr/0006-changes-pull-integrate.md and
+// docs/adr/0009-escrow-repository.md). The fetch step's behavior, output, and
+// state recording are unchanged; only when it succeeds does Pull integrate.
 func (p *Project) Pull(name string, opts PullOptions, ws workshop.Workshop, log Logger) error {
 	// st is loaded before the fetch, so the --force guard reads the tips
 	// recorded by the previous fetch — the values the user's branch was
@@ -84,33 +85,31 @@ func (p *Project) Pull(name string, opts PullOptions, ws workshop.Workshop, log 
 // integrate moves the current branch to the sandbox's main branch when the
 // sandbox belongs to it. Every case that does not integrate logs a fetch-only
 // note and reports success; only a real Git failure or a refusal is an error.
-// src is how the sandbox's main branch is spelled for the user.
+// The sandbox tip is imported from the escrow, so every hint that names it uses
+// a commit ID or a command that fetches from the escrow.
 func (p *Project) integrate(name string, st State, opts PullOptions, log Logger) (integrateResult, error) {
-	src := displayRef(p.namespaceRef(name, "sandbox/"+name))
 	skipped := func(note string) (integrateResult, error) {
 		log(note)
 		return integrateResult{}, nil
 	}
 
-	if opts.NoIntegrate {
-		return skipped(fmt.Sprintf("integrate skipped (--no-integrate); review with 'git log -p %s'", src))
-	}
 	branch := CurrentBranch(p.Repo)
 	if branch == "" {
-		return skipped(fmt.Sprintf("integrate skipped: HEAD is detached; integrate by hand with 'git merge %s'", src))
+		return skipped(fmt.Sprintf("integrate skipped: HEAD is detached; integrate by hand with: %s", p.escrowMergeHint(name)))
 	}
 	if st.HostBranch == "" {
-		return skipped(fmt.Sprintf("integrate skipped: sandbox %q is not tied to a branch; integrate by hand with 'git merge %s'", name, src))
+		return skipped(fmt.Sprintf("integrate skipped: sandbox %q is not tied to a branch; integrate by hand with: %s", name, p.escrowMergeHint(name)))
 	}
 	if st.HostBranch != branch {
-		return skipped(fmt.Sprintf("integrate skipped: sandbox %q belongs to branch %q, not %q; integrate by hand with 'git merge %s'", name, st.HostBranch, branch, src))
+		return skipped(fmt.Sprintf("integrate skipped: sandbox %q belongs to branch %q, not %q; integrate by hand with: %s", name, st.HostBranch, branch, p.escrowMergeHint(name)))
 	}
 
-	// The fetch moved the namespace refs, so the ref exists iff the sandbox
-	// has the branch.
-	tip, err := resolveCommit(p.Repo, p.namespaceRef(name, "sandbox/"+name))
+	tip, err := p.importEscrowBranch(name, "sandbox/"+name)
 	if err != nil {
-		return skipped(fmt.Sprintf("integrate skipped: sandbox %q has no branch %q", name, "sandbox/"+name))
+		if errors.Is(err, errNoEscrowBranch) {
+			return skipped(fmt.Sprintf("integrate skipped: sandbox %q has no branch %q", name, "sandbox/"+name))
+		}
+		return integrateResult{}, err
 	}
 	out, err := runGit(p.Repo, "rev-parse", "--verify", "HEAD")
 	if err != nil {
@@ -127,7 +126,7 @@ func (p *Project) integrate(name string, st State, opts PullOptions, log Logger)
 		return integrateResult{}, err
 	}
 	if ff {
-		if _, err := runGit(p.Repo, "merge", "--ff-only", p.namespaceRef(name, "sandbox/"+name)); err != nil {
+		if _, err := runGit(p.Repo, "merge", "--ff-only", tip); err != nil {
 			return integrateResult{}, err
 		}
 		count, err := runGit(p.Repo, "rev-list", "--count", cur+".."+tip)
@@ -140,7 +139,7 @@ func (p *Project) integrate(name string, st State, opts PullOptions, log Logger)
 	}
 	if opts.Force {
 		if !forceAllowed(st, cur) {
-			return integrateResult{}, fmt.Errorf("refusing to reset branch %q: its tip %s is neither the sandbox's base, a fetched tip, nor the recorded signed tip, so resetting could discard your own commits; integrate by hand with 'git merge %s'", branch, shortSHA(cur), src)
+			return integrateResult{}, fmt.Errorf("refusing to reset branch %q: its tip %s is neither the sandbox's base, a fetched tip, nor the recorded signed tip, so resetting could discard your own commits; integrate by hand with 'git merge %s'", branch, shortSHA(cur), shortSHA(tip))
 		}
 		if _, err := runGit(p.Repo, "reset", "--hard", tip); err != nil {
 			return integrateResult{}, err
@@ -149,7 +148,7 @@ func (p *Project) integrate(name string, st State, opts PullOptions, log Logger)
 		undo := fmt.Sprintf("undo with: git reset --hard %s", shortSHA(cur))
 		return integrateResult{runState: true, undo: undo}, nil
 	}
-	return integrateResult{}, fmt.Errorf("your branch has commits the sandbox does not; integrate by hand (git merge %s) or discard your commits and take the sandbox's chain with 'my-workshop changes pull --force'", src)
+	return integrateResult{}, fmt.Errorf("your branch has commits the sandbox does not; integrate by hand (git merge %s) or discard your commits and take the sandbox's chain with 'my-workshop changes pull --force'", shortSHA(tip))
 }
 
 // forceAllowed reports whether cur is a value that provably cannot be the

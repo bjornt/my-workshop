@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/bjornt/my-workshop/internal/sandbox"
@@ -22,7 +23,8 @@ the sandbox's commits with your signature and moves the branch to the signed
 tip).
 
 Commands:
-  pull [NAME] [--force|--re-sign|--no-integrate] [--commits-only]   Fetch the sandbox's branches into refs/remotes/sandbox/NAME/ after verifying them, then fast-forward the current branch and copy the sandbox's working-tree state
+  fetch [NAME]                                             Fetch the sandbox's branches into its escrow after verifying them, and print the escrow's path
+  pull [NAME] [--force|--re-sign] [--commits-only]         Fetch into the escrow, fast-forward the current branch from it, and copy the sandbox's working-tree state
   pull [NAME] --paths [--force] [PATH...]                  Copy the sandbox's untracked files (default: all) into this working tree
   push [NAME [REF...]] [--force]                           Send host branches or remote-tracking refs (default: the base ref) to refs/remotes/host/ in the sandbox, then copy this working tree's staged edits, unstaged edits, and untracked files
   push [NAME] --paths [--force] [PATH...]                  Copy this working tree's untracked files (default: all) into the sandbox
@@ -42,6 +44,8 @@ func runChangesCommand(argv []string, ws workshop.Workshop, log yamlconfig.Logge
 	args := argv[1:]
 	var err error
 	switch argv[0] {
+	case "fetch":
+		err = runChangesFetch(args, ws, log)
 	case "pull":
 		err = runChangesPull(args, ws, log)
 	case "push":
@@ -63,7 +67,7 @@ func gitTombstone(argv []string) error {
 	if len(argv) > 0 {
 		switch argv[0] {
 		case "fetch":
-			return errors.New("'my-workshop git fetch' was replaced by 'my-workshop changes pull'")
+			return errors.New("'my-workshop git fetch' was replaced by 'my-workshop changes fetch'")
 		case "push":
 			return errors.New("'my-workshop git push' was replaced by 'my-workshop changes push'")
 		}
@@ -103,16 +107,49 @@ func splitPaths(argv []string) (rest, paths []string, scoped bool) {
 	return argv, nil, false
 }
 
+// runChangesFetch implements `my-workshop changes fetch [NAME]`: the
+// verified fetch into the escrow. The report goes to standard error so
+// that standard output carries only the escrow's path.
+func runChangesFetch(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
+	const usage = "usage: my-workshop changes fetch [NAME]"
+	fs := flag.NewFlagSet("my-workshop changes fetch", flag.ContinueOnError)
+	fs.Usage = func() { fmt.Fprint(fs.Output(), usage+"\n") }
+	if err := parseSandboxFlags(fs, argv); err != nil {
+		return err
+	}
+	if fs.NArg() > 1 {
+		return errors.New(usage)
+	}
+	p, err := sandbox.OpenProject(".")
+	if err != nil {
+		return err
+	}
+	name, err := p.ResolveName(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	report := sandbox.Logger(func(s string) { fmt.Fprintln(os.Stderr, s) })
+	if err := p.Fetch(name, ws, report); err != nil {
+		return err
+	}
+	log(p.EscrowDir(name))
+	return nil
+}
+
 func runChangesPull(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
-	const usage = "usage: my-workshop changes pull [NAME] [--force|--re-sign|--no-integrate] [--commits-only] [--paths [--force] [PATH...]]"
+	const usage = "usage: my-workshop changes pull [NAME] [--force|--re-sign] [--commits-only] [--paths [--force] [PATH...]]"
 	if err := untrackedTombstone(argv); err != nil {
 		return err
+	}
+	for _, arg := range argv {
+		if arg == "--no-integrate" || arg == "-no-integrate" {
+			return errors.New("'--no-integrate' was replaced by 'my-workshop changes fetch'")
+		}
 	}
 	rest, paths, scoped := splitPaths(argv)
 	fs := flag.NewFlagSet("my-workshop changes pull", flag.ContinueOnError)
 	force := fs.Bool("force", false, "reset a rewritten chain to the sandbox tip, or overwrite existing files (with --paths)")
 	reSign := fs.Bool("re-sign", false, "re-create the sandbox's commits with your signature and move the branch to the signed tip (guarded)")
-	noIntegrate := fs.Bool("no-integrate", false, "fetch only; never move the current branch")
 	commitsOnly := fs.Bool("commits-only", false, "fetch and integrate commits only; skip the working-state step")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage+"\n")
@@ -125,14 +162,8 @@ func runChangesPull(argv []string, ws workshop.Workshop, log yamlconfig.Logger) 
 	}
 	// With --paths this is the fetch-only untracked-file transfer:
 	// --force means overwrite there, so the integrate flags do not apply.
-	if !scoped && *force && *noIntegrate {
-		return errors.New("--force and --no-integrate cannot be used together")
-	}
 	if !scoped && *force && *reSign {
 		return errors.New("--force and --re-sign cannot be used together")
-	}
-	if !scoped && *reSign && *noIntegrate {
-		return errors.New("--re-sign and --no-integrate cannot be used together")
 	}
 	if scoped && *commitsOnly {
 		return errors.New("--commits-only and --paths cannot be used together")
@@ -148,7 +179,7 @@ func runChangesPull(argv []string, ws workshop.Workshop, log yamlconfig.Logger) 
 	if scoped {
 		return p.FetchUntracked(fs.Arg(0), sandbox.UntrackedOptions{Paths: paths, Force: *force}, ws, sandbox.Logger(log))
 	}
-	return p.Pull(fs.Arg(0), sandbox.PullOptions{Force: *force, ReSign: *reSign, NoIntegrate: *noIntegrate, CommitsOnly: *commitsOnly}, ws, sandbox.Logger(log))
+	return p.Pull(fs.Arg(0), sandbox.PullOptions{Force: *force, ReSign: *reSign, CommitsOnly: *commitsOnly}, ws, sandbox.Logger(log))
 }
 
 func runChangesPush(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {

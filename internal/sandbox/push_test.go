@@ -82,12 +82,13 @@ func TestPushThenRebaseThenFetch(t *testing.T) {
 		t.Fatalf("fetch after rebase: %v", err)
 	}
 	out := strings.Join(*logs, "\n")
-	if !strings.Contains(out, "rewritten since the last fetch") || !strings.Contains(out, "git range-diff") {
+	if !strings.Contains(out, "rewritten since the last fetch") || !strings.Contains(out, "compare with: git -C ") || !strings.Contains(out, "range-diff ") {
 		t.Fatalf("fetch should report the rewrite with a range-diff hint, got:\n%s", out)
 	}
 	hostMain := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "main"))
-	tip := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "refs/remotes/sandbox/one/sandbox/one"))
-	if ok, err := isAncestor(p.Repo, hostMain, tip); err != nil || !ok {
+	esc := p.EscrowDir("one")
+	tip := strings.TrimSpace(gitenv.RunGit(t, esc, "rev-parse", "sandbox/one"))
+	if ok, err := isAncestor(esc, hostMain, tip); err != nil || !ok {
 		t.Fatalf("fetched tip %s should contain host main %s (ok = %v, err = %v)", tip, hostMain, ok, err)
 	}
 }
@@ -101,7 +102,7 @@ func TestFetchAfterPushRejectsBranchesWithoutPushedCommits(t *testing.T) {
 		if err := p.Push("one", nil, PushOptions{}, fake, log); err != nil {
 			t.Fatalf("Push: %v", err)
 		}
-		refsBefore := strings.TrimSpace(gitenv.RunGit(t, ".", "for-each-ref", "refs/remotes/sandbox/"))
+		refsBefore := escrowHeads(t, p, "one")
 		stBefore, err := p.load("one")
 		if err != nil {
 			t.Fatalf("load: %v", err)
@@ -112,8 +113,8 @@ func TestFetchAfterPushRejectsBranchesWithoutPushedCommits(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "do not contain its base commit") || !strings.Contains(err.Error(), "rebase or merge them onto host/main") {
 			t.Fatalf("expected the push-aware rejection, got: %v", err)
 		}
-		if refs := strings.TrimSpace(gitenv.RunGit(t, ".", "for-each-ref", "refs/remotes/sandbox/")); refs != refsBefore {
-			t.Fatalf("sandbox refs changed:\nbefore: %q\nafter:  %q", refsBefore, refs)
+		if refs := escrowHeads(t, p, "one"); refs != refsBefore {
+			t.Fatalf("escrow refs changed:\nbefore: %q\nafter:  %q", refsBefore, refs)
 		}
 		st, err := p.load("one")
 		if err != nil {
@@ -140,7 +141,7 @@ func TestFetchAfterPushRejectsBranchesWithoutPushedCommits(t *testing.T) {
 		agent(t, tree, "rebase", "host/main")
 		agent(t, tree, "reset", "--hard", oldBase.Base)
 		agentCommit(t, tree, "b.txt", "b\n", "b")
-		refsBefore := strings.TrimSpace(gitenv.RunGit(t, ".", "for-each-ref", "refs/remotes/sandbox/"))
+		refsBefore := escrowHeads(t, p, "one")
 		stBefore, err := p.load("one")
 		if err != nil {
 			t.Fatalf("load: %v", err)
@@ -151,8 +152,8 @@ func TestFetchAfterPushRejectsBranchesWithoutPushedCommits(t *testing.T) {
 		if fetchErr == nil || !strings.Contains(fetchErr.Error(), "do not contain its base commit") || !strings.Contains(fetchErr.Error(), "rebase or merge them onto host/main") {
 			t.Fatalf("expected the push-aware rejection, got: %v", fetchErr)
 		}
-		if refs := strings.TrimSpace(gitenv.RunGit(t, ".", "for-each-ref", "refs/remotes/sandbox/")); refs != refsBefore {
-			t.Fatalf("sandbox refs changed:\nbefore: %q\nafter:  %q", refsBefore, refs)
+		if refs := escrowHeads(t, p, "one"); refs != refsBefore {
+			t.Fatalf("escrow refs changed:\nbefore: %q\nafter:  %q", refsBefore, refs)
 		}
 		st, err := p.load("one")
 		if err != nil {

@@ -279,11 +279,13 @@ func (p *Project) Switch(name string) error {
 }
 
 // Delete removes a sandbox's workshop and its clone. Without force it deletes
-// only when no work would be lost: the sandbox's branch tips are already in
-// the host repository as an ancestor of the base, a fetched tip, or a pushed
-// tip, and its working tree is clean. With force it deletes
-// regardless: it restores the trusted definition, resets file ownership,
-// removes the workshop, then deletes the clone and the sandbox's state.
+// only when no work would be lost: every branch tip in the sandbox or its
+// escrow is integrated into the host repository (an ancestor of the base, a
+// pushed tip, reachable from a host ref, or an ancestor of a re-signed tip),
+// and the sandbox's working tree is clean. With force it deletes regardless:
+// it restores the trusted definition, resets file ownership, removes the
+// workshop, then deletes the clone and the sandbox's state (including its
+// escrow).
 func (p *Project) Delete(name string, force bool, ws workshop.Workshop, log Logger) error {
 	st, err := p.load(name)
 	if err != nil {
@@ -292,10 +294,15 @@ func (p *Project) Delete(name string, force bool, ws workshop.Workshop, log Logg
 	tree := p.TreeDir(name)
 	stateDir := p.stateDir(name)
 
-	// A missing tree cannot lose work, so deletion proceeds without --force.
+	// A missing tree still leaves the escrow and its recorded work to check.
 	if _, err := os.Lstat(tree); err != nil {
 		if !os.IsNotExist(err) {
 			return err
+		}
+		if !force {
+			if err := p.checkIntegrated(name, st, nil); err != nil {
+				return err
+			}
 		}
 		if err := os.RemoveAll(stateDir); err != nil {
 			return err
@@ -320,9 +327,9 @@ func (p *Project) Delete(name string, force bool, ws workshop.Workshop, log Logg
 	}
 	if !force {
 		if status != "Ready" {
-			return fmt.Errorf("cannot check sandbox %q for unfetched work because its workshop is %s; start it with 'workshop start --project %s', or re-run with --force to delete it anyway.", name, status, tree)
+			return fmt.Errorf("cannot check sandbox %q for work that is not integrated because its workshop is %s; start it with 'workshop start --project %s', or re-run with --force to delete it anyway.", name, status, tree)
 		}
-		if err := p.checkFetched(name, st, pw); err != nil {
+		if err := p.checkIntegrated(name, st, pw); err != nil {
 			return err
 		}
 	}

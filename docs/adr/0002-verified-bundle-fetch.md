@@ -1,6 +1,7 @@
 # ADR 0002: Sandbox commits reach the host as verified bundles
 
 - Status: Accepted
+- Superseded in part by: [ADR 0009](0009-escrow-repository.md) (where fetched work lands)
 - Date: 2026-11-06
 
 ## Context
