@@ -432,7 +432,7 @@ func nextSteps(r sandbox.StatusReport) []string {
 		if b.Name != main || b.Count == 0 || b.Integrated {
 			continue
 		}
-		steps = append(steps, fmt.Sprintf("git -C %s log -p @{upstream}..  (review the fetched commits)", r.Escrow.QuotedPath))
+		steps = append(steps, "my-workshop changes exec git log -p @{upstream}..  (review the fetched commits)")
 		if r.HostBranch != "" {
 			steps = append(steps, fmt.Sprintf("my-workshop changes pull --no-fetch  (integrate the fetched commits into %s)", r.HostBranch))
 		} else {

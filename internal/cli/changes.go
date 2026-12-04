@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,6 +25,7 @@ tip).
 
 Commands:
   fetch [NAME]                                             Fetch the sandbox's branches and working-tree state into its escrow after verifying them, and print the escrow's path
+  exec [--force] [NAME --] CMD [ARG...]                    Run CMD on this host in the sandbox's escrow (not in the workshop; see 'my-workshop shell'), refusing while the escrow is out of date
   pull [NAME] [--force|--re-sign] [--commits-only] [--no-fetch]   Fetch into the escrow (--no-fetch: use it as last fetched), fast-forward the current branch from it, and copy the sandbox's working-tree state
   pull [NAME] --paths [--force] [PATH...]                  Copy the sandbox's untracked files (default: all) into this working tree
   push [NAME [REF...]] [--force]                           Send host branches or remote-tracking refs (default: the base ref) to refs/remotes/host/ in the sandbox, then copy this working tree's staged edits, unstaged edits, and untracked files
@@ -46,6 +48,8 @@ func runChangesCommand(argv []string, ws workshop.Workshop, log yamlconfig.Logge
 	switch argv[0] {
 	case "fetch":
 		err = runChangesFetch(args, ws, log)
+	case "exec":
+		err = runChangesExec(args, ws, log)
 	case "pull":
 		err = runChangesPull(args, ws, log)
 	case "push":
@@ -133,6 +137,46 @@ func runChangesFetch(argv []string, ws workshop.Workshop, log yamlconfig.Logger)
 		return err
 	}
 	log(p.EscrowDir(name))
+	return nil
+}
+
+// runChangesExec implements `my-workshop changes exec [--force]
+// [NAME --] CMD [ARG...]`. It parses options only up to CMD, so CMD's
+// own flags pass through untouched; a second argument of "--" makes the
+// first one NAME.
+func runChangesExec(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
+	const usage = "usage: my-workshop changes exec [--force] [NAME --] CMD [ARG...]"
+	fs := flag.NewFlagSet("my-workshop changes exec", flag.ContinueOnError)
+	force := fs.Bool("force", false, "run even when the escrow is out of date; never contacts the workshop")
+	var buf bytes.Buffer
+	fs.SetOutput(&buf)
+	fs.Usage = func() { fmt.Fprint(fs.Output(), usage+"\n") }
+	if err := fs.Parse(argv); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Print(buf.String())
+			return flag.ErrHelp
+		}
+		return errors.New(strings.TrimRight(buf.String(), "\n"))
+	}
+	args := fs.Args()
+	name := ""
+	if len(args) >= 2 && args[1] == "--" {
+		name, args = args[0], args[2:]
+	}
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	p, err := sandbox.OpenProject(".")
+	if err != nil {
+		return err
+	}
+	code, err := p.Exec(name, args, sandbox.ExecOptions{Force: *force, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}, ws)
+	switch {
+	case err != nil && code == 0:
+		return err
+	case err != nil || code != 0:
+		return &ExitError{Code: code, Err: err}
+	}
 	return nil
 }
 

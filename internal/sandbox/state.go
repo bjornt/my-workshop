@@ -129,6 +129,11 @@ type State struct {
 	// --force guard accepts it, so a separate 'changes fetch' cannot make the
 	// guard refuse a tip my-workshop put there itself.
 	IntegratedTip string `json:"integrated_tip,omitempty"`
+	// Fingerprint is the hex SHA-256 of what fingerprintScript printed inside
+	// the workshop at the start of the last successful fetch; "" before the
+	// first one. changes exec compares it with a fresh run to tell whether the
+	// escrow is out of date. It is reported by the sandbox and is advisory.
+	Fingerprint string `json:"fingerprint,omitempty"`
 	// LastFetch is the outcome of the last fetch that got as far as
 	// transferring the sandbox's branches; nil before the first one.
 	LastFetch *FetchResult `json:"last_fetch,omitempty"`

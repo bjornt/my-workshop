@@ -112,6 +112,23 @@ func intersperseFlags(argv []string, valueFlags ...string) []string {
 	return append(flags, positional...)
 }
 
+// ExitError asks Run's caller to exit with Code. Err, when non-nil, is
+// printed to standard error first; changes exec uses it to pass on the
+// command's exit status.
+type ExitError struct {
+	Code int
+	Err  error
+}
+
+func (e *ExitError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return fmt.Sprintf("exit status %d", e.Code)
+}
+
+func (e *ExitError) Unwrap() error { return e.Err }
+
 // Run implements the main entry point of the CLI.
 func Run(argv []string, ws workshop.Workshop, log yamlconfig.Logger) error {
 	prog := "my-workshop"

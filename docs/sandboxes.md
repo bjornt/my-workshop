@@ -53,6 +53,7 @@ my-workshop sandbox list
 my-workshop sandbox switch NAME
 my-workshop sandbox delete NAME [--force]
 my-workshop changes fetch [NAME]
+my-workshop changes exec [--force] [NAME --] CMD [ARG...]
 my-workshop changes pull [NAME] [--force|--re-sign] [--commits-only] [--no-fetch]
 my-workshop changes push [NAME [REF...]] [--force]
 my-workshop changes pull [NAME] --paths [--force] [PATH...]
@@ -323,9 +324,9 @@ The reviewed flow, so that exactly what you reviewed lands even if the agent
 keeps working meanwhile:
 
 ```sh
-dir=$(my-workshop changes fetch)      # verified fetch into the escrow
-git -C "$dir" log -p @{upstream}..    # review with any tool
-my-workshop changes pull --no-fetch   # land exactly that
+my-workshop changes fetch \
+  && my-workshop changes exec git log -p @{upstream}.. \
+  && my-workshop changes pull --no-fetch
 ```
 
 `--no-fetch` integrates the escrow and the recorded working state as the last
@@ -345,6 +346,71 @@ successful fetch, and the pull says so after its first line:
 ```text
 Note: the last fetch from sandbox fix-login failed; the escrow holds the last successful fetch.
 ```
+
+### Reviewing the escrow with `changes exec`
+
+`my-workshop changes exec [--force] [NAME --] CMD [ARG...]` runs `CMD` on
+this host with the sandbox's escrow as its working directory, so any tool —
+`git log`, tig, an editor — reviews exactly what `changes pull --no-fetch`
+would land. `NAME` defaults to the
+[resolved sandbox](#branches-and-sandboxes); a named sandbox is written
+before `--`. Options come before `CMD`; everything from `CMD` on is passed
+to it untouched, so `my-workshop changes exec git log -p @{upstream}..`
+works as typed. A leading `--` without `NAME` is accepted and ignored, and
+a command whose own first argument is `--` must be written with an explicit
+name. Shell parsing is yours to ask for:
+`my-workshop changes exec sh -c '…'`.
+
+The command sees the caller's environment plus:
+
+| Variable | Value |
+| --- | --- |
+| `MY_WORKSHOP_SANDBOX` | the sandbox name |
+| `MY_WORKSHOP_BASE` | full commit ID of the base the escrow was fetched against (`@{upstream}`) |
+| `MY_WORKSHOP_TIP` | full commit ID of the escrow's `sandbox/NAME`, or empty when the sandbox had no such branch |
+
+Standard input, output, and error are the caller's, so interactive tools
+work. Ctrl-C reaches the command as it would without `my-workshop` in
+between; `SIGTERM` and `SIGHUP` sent to `my-workshop` are passed on to the
+command, and `my-workshop` waits for the command instead of exiting first.
+The exit status is the command's: `128 + signal number` when a signal killed
+it, 127 when it was not found, and 126 when it could not be started — the
+last two with a message on standard error — so it gates a shell chain.
+
+It runs on the host. To work inside the sandbox, use `my-workshop shell`.
+
+Before running `CMD`, `changes exec` checks that the escrow still matches
+the sandbox: the same branches at the same tips, the same checked-out
+branch, the same staged and unstaged edits, and the same untracked files
+with the same contents. The check reads the sandbox inside its workshop
+without writing anything there. It refuses in these cases, and changes
+nothing:
+
+```text
+the escrow of sandbox "fix-login" is out of date: the sandbox has changed since the last fetch; run 'my-workshop changes fetch fix-login' first, or re-run with --force to use the escrow as last fetched
+```
+
+```text
+cannot check whether the escrow of sandbox "fix-login" is up to date because its workshop is Stopped; start it with 'workshop start --project PATH', or re-run with --force to use the escrow as last fetched
+```
+
+```text
+cannot check whether the escrow of sandbox "fix-login" is up to date: ERROR
+Re-run with --force to use the escrow as last fetched.
+```
+
+An escrow fetched by a version without this check counts as out of date
+until the next fetch. `--force` skips the check entirely and never contacts
+the workshop. Without an escrow, `--force` cannot help:
+
+```text
+sandbox "fix-login" has no escrow yet; run 'my-workshop changes fetch fix-login' first
+```
+
+The check is advisory, like `info`'s Git lines: the sandbox reports its own
+state, so a sandbox that lies can only make a review look at an older
+escrow. What lands is still decided by `changes pull --no-fetch`, which
+integrates the escrow as fetched.
 
 ### The verified fetch step
 
@@ -1041,7 +1107,7 @@ Sandbox fix-login (active)
     spike              0a1b2c3  nothing to fetch
   Next:
     my-workshop changes fetch  (the sandbox has commits that are not in the escrow)
-    git -C '/home/me/.local/share/my-workshop/projects/app-5d41402abc4b/sandboxes/fix-login/escrow' log -p @{upstream}..  (review the fetched commits)
+    my-workshop changes exec git log -p @{upstream}..  (review the fetched commits)
     my-workshop changes pull --no-fetch  (integrate the fetched commits into fix-login)
     git fetch '/home/me/.local/share/my-workshop/projects/app-5d41402abc4b/sandboxes/fix-login/escrow' spike:spike  (bring in branch spike)
 ```
@@ -1061,7 +1127,7 @@ Line by line:
 | `HEAD:` | `BRANCH at SHORT`, `detached at SHORT`, or `BRANCH (no commits yet)`. |
 | `Working tree:` | `clean (host and sandbox)`, or a three-category comparison of files dirty on the host, in the sandbox, or on both sides. Each category lists up to 20 `git status --porcelain` lines. When the same path is dirty on both sides, the category includes an age indicator: `host newer`, `sandbox newer`, or `age unknown` when the workshop is not Ready or the mtime lookup fails. |
 | `Branches:` | `none`, or one row per local sandbox branch: name, short tip, and state. When the sandbox's host branch is ahead of the sandbox base, an additional `REF (host)` row shows the host tip and how many commits ahead it is. |
-| `Next:` | The commands for the next step, in order: `my-workshop changes fetch` when the sandbox has commits that are not in the escrow; the review command and `my-workshop changes pull --no-fetch` (or a by-hand fetch and merge when the sandbox is not tied to a branch) while the escrow's main branch is not integrated; and a `git fetch` per other unintegrated escrow branch. Omitted when there is nothing to do. |
+| `Next:` | The commands for the next step, in order: `my-workshop changes fetch` when the sandbox has commits that are not in the escrow; the `my-workshop changes exec` review command and `my-workshop changes pull --no-fetch` (or a by-hand fetch and merge when the sandbox is not tied to a branch) while the escrow's main branch is not integrated; and a `git fetch` per other unintegrated escrow branch. Omitted when there is nothing to do. |
 
 The `Fetched:` block lists `sandbox/NAME` first, then the other escrow
 branches by name. "Since the base" means since the commit the escrow was
@@ -1096,7 +1162,8 @@ are replaced, as in the fetch report.
 
 The `Next:` block is printed last and lists, in order, the commands for the
 next step: `my-workshop changes fetch` when a branch that contains the base
-has commits since the last fetch; `git -C 'ESCROW' log -p @{upstream}..` and
+has commits since the last fetch; `my-workshop changes exec git log -p
+@{upstream}..` and
 `my-workshop changes pull --no-fetch` while the escrow's main branch is not
 integrated
 (a by-hand `git fetch` and merge when the sandbox is not tied to a branch);
@@ -1164,7 +1231,7 @@ Sandbox fix-login (active)
       e4f5a6b Fix login redirect [author: Agent <agent@example.com>] [unsigned]
       unsigned: 'my-workshop changes pull --re-sign' signs these commits as they land
   Next:
-    git -C '/home/me/…/sandboxes/fix-login/escrow' log -p @{upstream}..  (review the fetched commits)
+    my-workshop changes exec git log -p @{upstream}..  (review the fetched commits)
     my-workshop changes pull --no-fetch  (integrate the fetched commits into fix-login)
 ```
 
@@ -1231,7 +1298,7 @@ absolute path. Each host repository gets its own project directory:
 <data>/my-workshop/
   projects/<repo>-<hash12>/      one per host repository
     project.json                 which sandbox is active
-    sandboxes/<name>/state.json  name, branch, base commit and base ref, definition, created, fetched and pushed tips, signed tip, integrated tip, last fetch result
+    sandboxes/<name>/state.json  name, branch, base commit and base ref, definition, created, fetched and pushed tips, signed tip, integrated tip, fingerprint, last fetch result
     sandboxes/<name>/definition.yaml   trusted copy of the generated definition
     sandboxes/<name>/escrow/     the sandbox's escrow repository (created by the first fetch)
     sandboxes/<name>/working/    staged.patch, unstaged.patch, untracked.bundle: the working state the last fetch captured
@@ -1251,7 +1318,11 @@ delete check counts commits up to `signed_from` as integrated, because their
 signed copies are. It also records the tip that the last integrate moved your
 branch to (`integrated_tip`), which the `--force` guard accepts so a separate
 `changes fetch` cannot make it refuse a tip my-workshop put on the branch
-itself. The base ref (`base_ref`) that `sandbox create --from`
+itself. It also records the sandbox's fingerprint (`fingerprint`) — a hash
+of its branch tips, checked-out branch, staged and unstaged edits, and
+untracked files, read inside the workshop by the last successful fetch —
+which `changes exec` compares with a fresh reading to refuse a review of an
+out-of-date escrow. The base ref (`base_ref`) that `sandbox create --from`
 named is recorded too, which the default push targets; a state
 file written by an older version with `base_branch` loads as a branch base
 ref and is saved back with `base_ref`. `last_fetch` records when the last
@@ -1293,6 +1364,10 @@ under the agent's control.
   global Git configuration — Git LFS's smudge filter selected by an in-tree
   `.gitattributes`, for example — run when the escrow checks them out, just as
   they would after you integrated the commits.
+- **`changes exec` runs on the host.** It runs your command with your
+  rights, in the escrow, whose files the agent wrote — review them before
+  running anything that executes. `PATH` lookups never resolve to the
+  escrow itself.
 - **Fetched commits are agent-authored.** `changes pull` verifies object
   integrity and that every branch still contains the base; it does not judge
   intent. Review the flagged commits before merging, building, or running

@@ -74,3 +74,16 @@ repository](adr/0009-escrow-repository.md) records the escrow the verified
 fetch lands in, the `changes fetch` command, integrate importing from the
 escrow, and the delete-time integration guard; it supersedes in part ADRs
 0002, 0006, and 0008.
+
+[ADR 0010: The working state is captured at
+fetch](adr/0010-working-state-captured-at-fetch.md) records that the pull's
+working-state step applies the snapshot a fetch captured and recorded, not a
+second read of the sandbox.
+
+[ADR 0011: `changes pull --no-fetch` integrates the escrow as last
+fetched](adr/0011-pull-no-fetch.md) records the fetch-free pull, the
+`integrated_tip` state field, and its place in the `--force` guard.
+
+[ADR 0012: `changes exec` reviews the escrow with any host
+tool](adr/0012-changes-exec.md) records the host-side review command, its
+read-only freshness fingerprint, and its advisory trust model.

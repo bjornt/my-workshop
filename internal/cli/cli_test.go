@@ -1268,7 +1268,7 @@ func TestNextSteps(t *testing.T) {
 
 	t.Run("main pending with host branch", func(t *testing.T) {
 		want := []string{
-			"git -C 'ESC' log -p @{upstream}..  (review the fetched commits)",
+			"my-workshop changes exec git log -p @{upstream}..  (review the fetched commits)",
 			"my-workshop changes pull --no-fetch  (integrate the fetched commits into fix-login)",
 		}
 		if got := nextSteps(mainPending("fix-login")); !reflect.DeepEqual(got, want) {
@@ -1278,7 +1278,7 @@ func TestNextSteps(t *testing.T) {
 
 	t.Run("main pending untied", func(t *testing.T) {
 		want := []string{
-			"git -C 'ESC' log -p @{upstream}..  (review the fetched commits)",
+			"my-workshop changes exec git log -p @{upstream}..  (review the fetched commits)",
 			"git fetch 'ESC' sandbox/fix && git merge FETCH_HEAD  (integrate by hand; the sandbox is not tied to a branch)",
 		}
 		if got := nextSteps(mainPending("")); !reflect.DeepEqual(got, want) {
@@ -1409,7 +1409,7 @@ func TestInfoAfterFetch(t *testing.T) {
 	}
 	want := []string{
 		"    my-workshop changes fetch  (the sandbox has commits that are not in the escrow)",
-		"    git -C " + quoted + " log -p @{upstream}..  (review the fetched commits)",
+		"    my-workshop changes exec git log -p @{upstream}..  (review the fetched commits)",
 		"    git fetch " + quoted + " sandbox/fix && git merge FETCH_HEAD  (integrate by hand; the sandbox is not tied to a branch)",
 	}
 	if got := all[i+1:]; !reflect.DeepEqual(got, want) {
@@ -1711,4 +1711,77 @@ func TestListCommand(t *testing.T) {
 			t.Fatalf("expected repository error, got: %v", err)
 		}
 	})
+}
+
+func TestChangesExecArguments(t *testing.T) {
+	newSandboxRepo(t, "workshop.yaml")
+	log, _ := logger()
+
+	err := Run([]string{"changes", "exec"}, fakeworkshop.New(), log)
+	if err == nil || err.Error() != "usage: my-workshop changes exec [--force] [NAME --] CMD [ARG...]" {
+		t.Fatalf("expected the exec usage error, got: %v", err)
+	}
+
+	err = Run([]string{"changes", "exec", "--forse", "true"}, fakeworkshop.New(), log)
+	if err == nil || !strings.Contains(err.Error(), "flag provided but not defined: -forse") {
+		t.Fatalf("expected the unknown-flag error, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "usage: my-workshop changes exec [--force] [NAME --] CMD [ARG...]") {
+		t.Fatalf("the flag error should include the usage line, got: %v", err)
+	}
+}
+
+func TestChangesExecEndToEnd(t *testing.T) {
+	newSandboxRepo(t, "workshop.yaml")
+	gitenv.CommitFile(t, ".", "README.md", "hi\n") // the base needs a parent for the incremental bundle
+	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
+
+	log, _ := logger()
+	if err := Run([]string{"launch"}, fake, log); err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+
+	p, err := sandbox.OpenProject(".")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	tree := p.TreeDir("main")
+	if err := os.WriteFile(filepath.Join(tree, "a.txt"), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "add", "--", "a.txt")
+	gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-m", "a")
+
+	if err := Run([]string{"changes", "fetch", "main"}, fake, log); err != nil {
+		t.Fatalf("changes fetch: %v", err)
+	}
+
+	err = Run([]string{"changes", "exec", "sh", "-c", "exit 5"}, fake, log)
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("changes exec exit 5: %v, want an *ExitError", err)
+	}
+	if exitErr.Code != 5 || exitErr.Err != nil {
+		t.Fatalf("ExitError = %+v, want code 5 and no Err", exitErr)
+	}
+
+	out := filepath.Join(t.TempDir(), "out")
+	if err := Run([]string{"changes", "exec", "main", "--", "sh", "-c", `pwd > "$0"`, out}, fake, log); err != nil {
+		t.Fatalf("changes exec with a name: %v", err)
+	}
+	escrow, err := filepath.EvalSymlinks(p.EscrowDir("main"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.TrimSpace(string(data)), escrow; got != want {
+		t.Fatalf("pwd = %q, want the escrow %q", got, want)
+	}
+
+	if err := Run([]string{"changes", "exec", "git", "log", "-1", "--format=%H"}, fake, log); err != nil {
+		t.Fatalf("changes exec git log: %v", err)
+	}
 }

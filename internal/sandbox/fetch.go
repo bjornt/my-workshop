@@ -239,14 +239,21 @@ func (p *Project) Fetch(name string, ws workshop.Workshop, log Logger) error {
 
 // fetchBundle transfers, verifies, and records the sandbox's branches into the
 // escrow once Fetch's preconditions hold, and captures the sandbox's working
-// state into the escrow and the sandbox's state directory (ADR 0010). Its
-// errors are recorded as the last fetch outcome.
+// state into the escrow and the sandbox's state directory (ADR 0010). It
+// records the sandbox's fingerprint first, so 'changes exec' can tell whether
+// the escrow is still current (ADR 0012). Its errors are recorded as the last
+// fetch outcome.
 func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclusions []string, objFmt, esc string, log Logger) error {
 	tmp, err := p.scratchDir("fetch-" + name + "-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+
+	fingerprint, err := sandboxFingerprint(pw)
+	if err != nil {
+		return fmt.Errorf("could not read the state of sandbox %q: %s", name, sanitize(err.Error()))
+	}
 
 	// Bundle the sandbox's branches inside its workshop.
 	log(fmt.Sprintf("Bundling the branches of sandbox %s inside its workshop", name))
@@ -431,6 +438,7 @@ func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclu
 	for _, h := range heads {
 		st.Fetched[h.Branch] = h.Tip
 	}
+	st.Fingerprint = fingerprint
 	st.LastFetch = &FetchResult{At: time.Now().UTC()}
 	if err := p.save(st); err != nil {
 		return err

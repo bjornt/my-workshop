@@ -88,6 +88,7 @@ my-workshop info                                # check it: workshop, fetched co
 my-workshop changes push                        # send host commits and working state to the sandbox
 my-workshop changes push --paths docs/specs     # copy only those untracked specs into the sandbox
 my-workshop changes fetch                       # fetch commits and working state into the escrow and print its path, for review
+my-workshop changes exec git log -p @{upstream}..   # review the escrow with any tool, on this host
 my-workshop changes pull --no-fetch             # integrate exactly what you reviewed, without contacting the sandbox
 my-workshop changes pull                        # bring the sandbox's commits and working state back, verified, and fast-forward this branch
 my-workshop changes pull --re-sign              # re-create the agent's commits under your signature as they land
@@ -99,7 +100,8 @@ my-workshop remove                              # delete the branch's sandbox wh
 The `launch` output prints the ready lines and, when the workshop has one, the
 `ssh workshop@…` hint; `changes pull` reports what it fetched into the
 sandbox's escrow and integrates the sandbox's main branch into yours, while
-`changes fetch` stops after the fetch and prints the escrow's path. The
+`changes fetch` stops after the fetch and prints the escrow's path, and
+`changes exec` runs a review tool in that escrow, on this host. The
 commands derive the sandbox from the branch
 you are on (`fix-login` → `fix-login`, `feature/oauth_fix` →
 `feature-oauth-fix`); `--name NAME` unties a sandbox from the branch.

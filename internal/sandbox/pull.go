@@ -3,8 +3,6 @@ package sandbox
 import (
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/bjornt/my-workshop/internal/workshop"
@@ -57,10 +55,7 @@ func (p *Project) Pull(name string, opts PullOptions, ws workshop.Workshop, log 
 		}
 	}
 	if opts.NoFetch {
-		if _, err := os.Lstat(filepath.Join(p.EscrowDir(name), ".git")); err != nil {
-			if os.IsNotExist(err) {
-				return fmt.Errorf("sandbox %q has no escrow yet; run 'my-workshop changes fetch %s' first", name, name)
-			}
+		if _, err := p.requireEscrow(name); err != nil {
 			return err
 		}
 		log(fmt.Sprintf("Integrating the escrow of sandbox %s as last fetched; the sandbox was not contacted.", name))
