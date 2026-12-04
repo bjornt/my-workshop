@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-22
+- Superseded in part by: [ADR 0010](0010-working-state-captured-at-fetch.md) (working state is captured and recorded at fetch time)
 
 ## Context
 

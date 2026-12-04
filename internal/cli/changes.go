@@ -23,7 +23,7 @@ the sandbox's commits with your signature and moves the branch to the signed
 tip).
 
 Commands:
-  fetch [NAME]                                             Fetch the sandbox's branches into its escrow after verifying them, and print the escrow's path
+  fetch [NAME]                                             Fetch the sandbox's branches and working-tree state into its escrow after verifying them, and print the escrow's path
   pull [NAME] [--force|--re-sign] [--commits-only]         Fetch into the escrow, fast-forward the current branch from it, and copy the sandbox's working-tree state
   pull [NAME] --paths [--force] [PATH...]                  Copy the sandbox's untracked files (default: all) into this working tree
   push [NAME [REF...]] [--force]                           Send host branches or remote-tracking refs (default: the base ref) to refs/remotes/host/ in the sandbox, then copy this working tree's staged edits, unstaged edits, and untracked files

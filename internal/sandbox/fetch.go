@@ -185,9 +185,11 @@ func (p *Project) scratchDir(prefix string) (string, error) {
 }
 
 // Fetch brings every local branch of the named sandbox into its escrow, after
-// verifying the transferred objects and each branch's history. Commits leave
-// the sandbox as a Git bundle created inside its workshop and streamed over
-// `workshop exec`; the host never runs Git against the clone (see
+// verifying the transferred objects and each branch's history, and captures
+// the sandbox's working state into the escrow and the sandbox's state
+// directory (see docs/adr/0010-working-state-captured-at-fetch.md). Commits
+// leave the sandbox as a Git bundle created inside its workshop and streamed
+// over `workshop exec`; the host never runs Git against the clone (see
 // docs/adr/0001-isolated-sandbox-clones.md,
 // docs/adr/0002-verified-bundle-fetch.md and
 // docs/adr/0009-escrow-repository.md). The user's repository gains no ref.
@@ -236,8 +238,9 @@ func (p *Project) Fetch(name string, ws workshop.Workshop, log Logger) error {
 }
 
 // fetchBundle transfers, verifies, and records the sandbox's branches into the
-// escrow once Fetch's preconditions hold. Its errors are recorded as the last
-// fetch outcome.
+// escrow once Fetch's preconditions hold, and captures the sandbox's working
+// state into the escrow and the sandbox's state directory (ADR 0010). Its
+// errors are recorded as the last fetch outcome.
 func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclusions []string, objFmt, esc string, log Logger) error {
 	tmp, err := p.scratchDir("fetch-" + name + "-")
 	if err != nil {
@@ -387,6 +390,13 @@ func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclu
 		lines = append(lines, "Note: user.email is not set in "+p.Repo+", so commit authors and committers were not checked.")
 	}
 
+	// Capture the working state before any ref moves: a capture failure
+	// leaves the escrow unchanged (ADR 0010).
+	snap, err := p.captureWorkingState(name, pw, objFmt, tmp)
+	if err != nil {
+		return err
+	}
+
 	// Move the refs in one atomic transaction.
 	var input strings.Builder
 	for _, h := range heads {
@@ -401,6 +411,18 @@ func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclu
 		return err
 	} else if note != "" {
 		lines = append(lines, note)
+	}
+
+	// The escrow mirrors the sandbox's uncommitted state under the pull's
+	// rules, and the captured files are recorded for the pull's own
+	// working-state step (ADR 0010).
+	stateLines, err := p.applyWorkingStateToEscrow(esc, name, snap, objFmt, tmp)
+	if err != nil {
+		return err
+	}
+	lines = append(lines, stateLines...)
+	if err := p.storeWorkingState(name, snap); err != nil {
+		return err
 	}
 
 	if st.Fetched == nil {

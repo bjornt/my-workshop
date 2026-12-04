@@ -500,7 +500,7 @@ func (p *Project) fetchUntrackedBundle(name string, pw workshop.Workshop, objFmt
 // against the host working tree, and then writes the accepted files. It
 // exists so crafted bundles can be tested directly.
 func (p *Project) importUntracked(name, bundlePath, objFmt, tmp string, force bool, log Logger) error {
-	entries, states, err := p.importUntrackedEntries(name, bundlePath, objFmt, tmp, force)
+	entries, states, err := p.importUntrackedEntries(p.Repo, name, bundlePath, objFmt, tmp, force)
 	if err != nil {
 		return err
 	}
@@ -517,10 +517,10 @@ func (p *Project) importUntracked(name, bundlePath, objFmt, tmp string, force bo
 
 // importUntrackedEntries verifies an untracked-file bundle in a quarantine
 // repository without access to the host's objects, checks every entry against
-// the host working tree, and then writes the accepted files. It returns the
-// entries and the per-entry states, so a composed transfer can report them
+// repo's working tree, and then writes the accepted files into it. It returns
+// the entries and the per-entry states, so a composed transfer can report them
 // under its own header. It exists so crafted bundles can be tested directly.
-func (p *Project) importUntrackedEntries(name, bundlePath, objFmt, tmp string, force bool) ([]untrackedEntry, []string, error) {
+func (p *Project) importUntrackedEntries(repo, name, bundlePath, objFmt, tmp string, force bool) ([]untrackedEntry, []string, error) {
 	// Unpack the untrusted bundle into a scratch quarantine repository with
 	// no alternates, so it must be self-contained and can never read the
 	// host's objects.
@@ -546,7 +546,7 @@ func (p *Project) importUntrackedEntries(name, bundlePath, objFmt, tmp string, f
 		return nil, nil, nil
 	}
 
-	trackedOut, err := runGit(p.Repo, "ls-files", "-z")
+	trackedOut, err := runGit(repo, "ls-files", "-z")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -569,14 +569,14 @@ func (p *Project) importUntrackedEntries(name, bundlePath, objFmt, tmp string, f
 		case modeProblem(e.Mode) != "":
 			reason = modeProblem(e.Mode)
 		case tracked[e.Path]:
-			reason = "is tracked in " + p.Repo
+			reason = "is tracked in " + repo
 		default:
-			if reason, err = parentProblem(p.Repo, e.Path); err != nil {
+			if reason, err = parentProblem(repo, e.Path); err != nil {
 				return nil, nil, err
 			}
 		}
 		if reason == "" {
-			state, reason, err = targetState(p.Repo, q, e, force)
+			state, reason, err = targetState(repo, q, e, force)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -590,14 +590,14 @@ func (p *Project) importUntrackedEntries(name, bundlePath, objFmt, tmp string, f
 		}
 	}
 	if len(problems) > 0 {
-		return nil, nil, refusal(fmt.Sprintf("untracked files from sandbox %q were not fetched:", name), problems, "Nothing was written to "+p.Repo+".", differs)
+		return nil, nil, refusal(fmt.Sprintf("untracked files from sandbox %q were not fetched:", name), problems, "Nothing was written to "+repo+".", differs)
 	}
 
 	for i, e := range entries {
 		switch states[i] {
 		case "new", "overwritten":
-			if err := writeUntracked(p.Repo, q, e); err != nil {
-				return nil, nil, fmt.Errorf("could not write %s in %s: %w", sanitize(e.Path), p.Repo, err)
+			if err := writeUntracked(repo, q, e); err != nil {
+				return nil, nil, fmt.Errorf("could not write %s in %s: %w", sanitize(e.Path), repo, err)
 			}
 		}
 	}

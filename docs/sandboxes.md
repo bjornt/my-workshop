@@ -305,7 +305,10 @@ Reviewing before anything lands on your branch is
 `my-workshop changes fetch [NAME]`: it runs the same verified fetch into the
 escrow and prints the escrow's path as its only standard-output line. The
 escrow is a normal Git repository with a working tree, so plain Git and
-Git-aware tools can inspect the agent's work before it integrates:
+Git-aware tools can inspect the agent's work before it integrates. The escrow
+also holds the sandbox's staged edits in its index, its unstaged edits in its
+working tree, and its untracked files, so `git -C ESCROW status` and
+`git -C ESCROW diff` show everything a pull would land, not just the commits:
 
 ```sh
 git -C "$(my-workshop changes fetch)" log -p @{upstream}..
@@ -329,6 +332,10 @@ Fetched sandbox fix-login (base 1a2b3c4) into its escrow /home/me/.local/share/m
     compare with: git -C '/home/me/.local/share/my-workshop/projects/app-5d41402abc4b/sandboxes/fix-login/escrow' range-diff 7a8b9c0...0a1b2c3
     0a1b2c3 Try a different parser
   old-idea: no longer in the sandbox; kept in the escrow at 2b3c4d5
+Working state of sandbox fix-login in the escrow:
+  src/login.go: staged
+  src/parser.go: unstaged
+  notes.md: untracked
 /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/sandboxes/fix-login/escrow
 ```
 
@@ -347,6 +354,47 @@ output and then integrates.
   of `sandbox/NAME` is the sandbox's trusted base. When the sandbox has no
   `sandbox/NAME` branch, the escrow is checked out at the base with a detached
   `HEAD`, and the report says so.
+- The fetch also moves the sandbox's uncommitted work into the escrow and
+  reports it under `Working state of sandbox NAME in the escrow:`. The
+  capture uses the same commands as the [working-state
+  step](#working-state-step): `git diff --binary --cached` for the staged
+  edits, `git diff --binary` for the unstaged edits, and the verified
+  bundle transport for the untracked files. After the escrow's refs move
+  and it is checked out fresh, the staged edits are applied to the escrow's
+  index, the unstaged edits to its working tree, and the untracked files
+  are written as regular files — so the escrow's index, working tree, and
+  untracked files mirror the sandbox's (ignored files excluded), and
+  `git -C ESCROW status`, `git -C ESCROW diff`, and `git -C ESCROW diff
+  --cached` show what a pull would land.
+- The same rules that the working-state step enforces on your repository
+  decide what may enter the escrow. When they refuse, the fetch still
+  succeeds — the commits are fetched as usual — and the report names what
+  was left out:
+
+  ```text
+  Working state of sandbox fix-login was not applied in the escrow:
+    link: is a symbolic link
+  'my-workshop changes pull' checks it again against your repository.
+  ```
+
+  ```text
+  Working state of sandbox fix-login in the escrow:
+    src/login.go: staged
+    untracked files were not copied into the escrow:
+      untracked files from sandbox "fix-login" were not fetched:
+        link: is a symbolic link
+      Nothing was written to /home/me/…/sandboxes/fix-login/escrow.
+  ```
+
+  A sandbox with no uncommitted work adds no lines to the report. Each
+  fetch checks the escrow out fresh before applying, so the working state
+  it holds is replaced by every fetch, and work that vanished from the
+  sandbox vanishes from the escrow too. The captured files are also
+  recorded in the sandbox's state directory; the working-state step of a
+  later pull applies that record, not the escrow's contents.
+- The capture runs before any escrow ref moves, so a capture failure — the
+  workshop stops returning output, a patch cannot be read — fails the
+  fetch like a bundle failure, leaving the escrow unchanged.
 - Tags, detached commits, stashes, and other refs are not fetched.
 - A fetch is all or nothing: every branch is checked before any escrow ref
   moves, and a failed check leaves the escrow unchanged. Unreferenced objects
@@ -593,7 +641,9 @@ manual recipe bottom-up: for each branch above the signed one, run
 
 When the integrate step actually integrated — fast-forwarded, reset with
 `--force`, or reported already up to date — and `--commits-only` was not
-given, `changes pull` brings the sandbox's uncommitted work, in order:
+given, `changes pull` brings the working state that its own fetch captured
+and recorded in the sandbox's state directory, in order — not the escrow's
+contents, so any edit you make in the escrow while reviewing never lands:
 
 1. **Staged edits**, applied with `git apply --index`, so they land staged
    (`git status --porcelain` shows `M `, not ` M`).
@@ -1149,6 +1199,7 @@ absolute path. Each host repository gets its own project directory:
     sandboxes/<name>/state.json  name, branch, base commit and base ref, definition, created, fetched and pushed tips, signed tip, last fetch result
     sandboxes/<name>/definition.yaml   trusted copy of the generated definition
     sandboxes/<name>/escrow/     the sandbox's escrow repository (created by the first fetch)
+    sandboxes/<name>/working/    staged.patch, unstaged.patch, untracked.bundle: the working state the last fetch captured
     tmp/                         scratch space for transfers, removed after each
     trees/<repo>-<name>/         the clone == Workshop project directory
 ```
@@ -1179,6 +1230,12 @@ checked out at its tip and `@{upstream}` at the sandbox's trusted base — plus
 branches that disappeared from the sandbox. Its configuration disables hooks
 and the filesystem monitor and enables object checks on fetch; my-workshop
 writes it and never mounts it into a workshop. It is deleted with the sandbox.
+
+`sandboxes/<name>/working/` is the record of the working state the last fetch
+captured — the raw `staged.patch`, `unstaged.patch`, and `untracked.bundle`
+files, replaced by every fetch and deleted with the sandbox. It lives outside
+the escrow and the clone, so the pull's working-state step applies what was
+captured, whatever the escrow's contents.
 
 ## Safety rules
 

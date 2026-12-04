@@ -397,27 +397,208 @@ func applyFailPaths(gerr string, fallback []string) []string {
 	return paths
 }
 
-// pullState brings the sandbox's staged edits, unstaged edits, and untracked
-// files into the host, in that order. Both patches are checked before either
-// is applied; refusals write nothing. The untracked half reuses the verified
-// bundle transport. A transfer that moves nothing prints the empty note.
-func (p *Project) pullState(name string, pw workshop.Workshop, force bool, log Logger) error {
+// workingSnapshot is the sandbox's uncommitted state as one fetch captured
+// it: the raw patches and the untracked-file bundle, before any check.
+type workingSnapshot struct {
+	Staged    string // `git diff --binary --cached` output; "" when none
+	Unstaged  string // `git diff --binary` output; "" when none
+	Untracked string // path of the untracked-file bundle; "" when none
+}
+
+// empty reports whether the snapshot holds no working state at all.
+func (s workingSnapshot) empty() bool {
+	return s.Staged == "" && s.Unstaged == "" && s.Untracked == ""
+}
+
+// workingDir is where the last fetch recorded the sandbox's working state.
+func (p *Project) workingDir(name string) string {
+	return filepath.Join(p.stateDir(name), "working")
+}
+
+// captureWorkingState reads the sandbox's staged and unstaged patches and
+// bundles its untracked files inside the workshop, writing the bundle into
+// tmp. Nothing is checked yet.
+func (p *Project) captureWorkingState(name string, pw workshop.Workshop, objFmt, tmp string) (workingSnapshot, error) {
+	var snap workingSnapshot
 	var staged, unstaged bytes.Buffer
 	if err := pw.ExecTo(&staged, "git", "-C", "/project", "diff", "--binary", "--cached"); err != nil {
-		return fmt.Errorf("could not read the staged edits of sandbox %q: %s", name, sanitize(err.Error()))
+		return snap, fmt.Errorf("could not read the staged edits of sandbox %q: %s", name, sanitize(err.Error()))
 	}
 	if err := pw.ExecTo(&unstaged, "git", "-C", "/project", "diff", "--binary"); err != nil {
-		return fmt.Errorf("could not read the unstaged edits of sandbox %q: %s", name, sanitize(err.Error()))
+		return snap, fmt.Errorf("could not read the unstaged edits of sandbox %q: %s", name, sanitize(err.Error()))
+	}
+	snap.Staged = staged.String()
+	snap.Unstaged = unstaged.String()
+	bundlePath, empty, err := p.fetchUntrackedBundle(name, pw, objFmt, nil, tmp)
+	if err != nil {
+		return snap, err
+	}
+	if !empty {
+		snap.Untracked = bundlePath
+	}
+	return snap, nil
+}
+
+// storeWorkingState records snap in workingDir, replacing the previous
+// record: staged.patch, unstaged.patch, and untracked.bundle when there is
+// one. It writes a sibling directory first and renames it into place.
+func (p *Project) storeWorkingState(name string, snap workingSnapshot) error {
+	dir := p.workingDir(name)
+	next := dir + ".new"
+	if err := os.RemoveAll(next); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(next, 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(next, "staged.patch"), []byte(snap.Staged), 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(next, "unstaged.patch"), []byte(snap.Unstaged), 0o600); err != nil {
+		return err
+	}
+	if snap.Untracked != "" {
+		src, err := os.Open(snap.Untracked)
+		if err != nil {
+			return err
+		}
+		dst, err := os.Create(filepath.Join(next, "untracked.bundle"))
+		if err != nil {
+			src.Close()
+			return err
+		}
+		_, copyErr := io.Copy(dst, src)
+		closeErr := dst.Close()
+		if srcErr := src.Close(); srcErr != nil && copyErr == nil {
+			copyErr = srcErr
+		}
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	return os.Rename(next, dir)
+}
+
+// loadWorkingState returns the working state the last fetch recorded.
+func (p *Project) loadWorkingState(name string) (workingSnapshot, error) {
+	var snap workingSnapshot
+	dir := p.workingDir(name)
+	if _, err := os.Stat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return snap, fmt.Errorf("sandbox %q has no recorded working state; run 'my-workshop changes fetch %s' first", name, name)
+		}
+		return snap, err
+	}
+	staged, err := os.ReadFile(filepath.Join(dir, "staged.patch"))
+	if err != nil {
+		return snap, err
+	}
+	unstaged, err := os.ReadFile(filepath.Join(dir, "unstaged.patch"))
+	if err != nil {
+		return snap, err
+	}
+	snap.Staged = string(staged)
+	snap.Unstaged = string(unstaged)
+	if _, err := os.Stat(filepath.Join(dir, "untracked.bundle")); err == nil {
+		snap.Untracked = filepath.Join(dir, "untracked.bundle")
+	} else if !os.IsNotExist(err) {
+		return snap, err
+	}
+	return snap, nil
+}
+
+// applyWorkingStateToEscrow writes snap into the freshly checked-out escrow
+// under the same rules as pullState: staged edits into its index and
+// working tree, unstaged edits into its working tree, untracked files as
+// regular files. A refusal is reported in the returned lines and leaves the
+// refused part out; only a failure of host Git itself is an error. tmp is
+// the fetch's scratch directory.
+func (p *Project) applyWorkingStateToEscrow(esc, name string, snap workingSnapshot, objFmt, tmp string) ([]string, error) {
+	if snap.empty() {
+		return nil, nil
+	}
+	notApplied := func(problems []string) []string {
+		lines := []string{fmt.Sprintf("Working state of sandbox %s was not applied in the escrow:", name)}
+		lines = append(lines, problems...)
+		lines = append(lines, "'my-workshop changes pull' checks it again against your repository.")
+		return lines
 	}
 
-	stagedCheck, stagedProblems, err := checkHostPatch(p.Repo, staged.String(), true)
+	stagedCheck, stagedProblems, err := checkHostPatch(esc, snap.Staged, true)
+	if err != nil {
+		return nil, err
+	}
+	if stagedProblems != nil {
+		return notApplied(stagedProblems), nil
+	}
+	unstagedCheck, unstagedProblems, err := checkHostPatch(esc, snap.Unstaged, false)
+	if err != nil {
+		return nil, err
+	}
+	if unstagedProblems != nil {
+		return notApplied(unstagedProblems), nil
+	}
+
+	if err := applyHostPatch(esc, snap.Staged, true, stagedCheck.already); err != nil {
+		return nil, fmt.Errorf("could not apply the working state of sandbox %q in the escrow: %s", name, sanitize(err.Error()))
+	}
+	if err := applyHostPatch(esc, snap.Unstaged, false, unstagedCheck.already); err != nil {
+		return nil, fmt.Errorf("could not apply the working state of sandbox %q in the escrow: %s", name, sanitize(err.Error()))
+	}
+
+	lines := []string{fmt.Sprintf("Working state of sandbox %s in the escrow:", name)}
+	for _, f := range stagedCheck.files {
+		lines = append(lines, "  "+sanitize(f)+": staged")
+	}
+	for _, f := range unstagedCheck.files {
+		lines = append(lines, "  "+sanitize(f)+": unstaged")
+	}
+
+	if snap.Untracked != "" {
+		// Never tmp itself: it already holds the branch quarantine the
+		// bundle fetch built, and the untracked import must reinitialise
+		// nothing there.
+		dir := filepath.Join(tmp, "untracked-escrow")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return nil, err
+		}
+		entries, _, err := p.importUntrackedEntries(esc, name, snap.Untracked, objFmt, dir, false)
+		if err != nil {
+			lines = append(lines, "  untracked files were not copied into the escrow:")
+			for _, line := range strings.Split(err.Error(), "\n") {
+				lines = append(lines, "    "+line)
+			}
+		} else {
+			for _, e := range entries {
+				lines = append(lines, "  "+sanitize(e.Path)+": untracked")
+			}
+		}
+	}
+	return lines, nil
+}
+
+// pullState brings the state a fetch recorded — the sandbox's staged edits,
+// unstaged edits, and untracked files — into the host, in that order. Both
+// patches are checked before either is applied; refusals write nothing. The
+// untracked half reuses the verified bundle transport. A transfer that moves
+// nothing prints the empty note.
+func (p *Project) pullState(name string, snap workingSnapshot, force bool, log Logger) error {
+	staged, unstaged := snap.Staged, snap.Unstaged
+
+	stagedCheck, stagedProblems, err := checkHostPatch(p.Repo, staged, true)
 	if err != nil {
 		return err
 	}
 	if stagedProblems != nil {
 		return refusal(pullStateRefusal(name), stagedProblems, "Nothing was written to "+p.Repo+".", false)
 	}
-	unstagedCheck, unstagedProblems, err := checkHostPatch(p.Repo, unstaged.String(), false)
+	unstagedCheck, unstagedProblems, err := checkHostPatch(p.Repo, unstaged, false)
 	if err != nil {
 		return err
 	}
@@ -426,10 +607,10 @@ func (p *Project) pullState(name string, pw workshop.Workshop, force bool, log L
 	}
 
 	// Both checks passed; apply both before the untracked half.
-	if err := applyHostPatch(p.Repo, staged.String(), true, stagedCheck.already); err != nil {
+	if err := applyHostPatch(p.Repo, staged, true, stagedCheck.already); err != nil {
 		return fmt.Errorf("could not apply the staged edits of sandbox %q: %s", name, sanitize(err.Error()))
 	}
-	if err := applyHostPatch(p.Repo, unstaged.String(), false, unstagedCheck.already); err != nil {
+	if err := applyHostPatch(p.Repo, unstaged, false, unstagedCheck.already); err != nil {
 		return fmt.Errorf("could not apply the unstaged edits of sandbox %q: %s", name, sanitize(err.Error()))
 	}
 
@@ -476,12 +657,8 @@ func (p *Project) pullState(name string, pw workshop.Workshop, force bool, log L
 	}
 	defer os.RemoveAll(tmp)
 
-	bundlePath, empty, err := p.fetchUntrackedBundle(name, pw, objFmt, nil, tmp)
-	if err != nil {
-		return err
-	}
-	if !empty {
-		entries, states, err := p.importUntrackedEntries(name, bundlePath, objFmt, tmp, force)
+	if snap.Untracked != "" {
+		entries, states, err := p.importUntrackedEntries(p.Repo, name, snap.Untracked, objFmt, tmp, force)
 		if err != nil {
 			return err
 		}

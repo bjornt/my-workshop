@@ -87,7 +87,7 @@ my-workshop shell                               # enter it
 my-workshop info                                # check it: workshop, fetched commits and signatures, next steps
 my-workshop changes push                        # send host commits and working state to the sandbox
 my-workshop changes push --paths docs/specs     # copy only those untracked specs into the sandbox
-my-workshop changes fetch                       # fetch into the escrow and print its path, for review
+my-workshop changes fetch                       # fetch commits and working state into the escrow and print its path, for review
 my-workshop changes pull                        # bring the sandbox's commits and working state back, verified, and fast-forward this branch
 my-workshop changes pull --re-sign              # re-create the agent's commits under your signature as they land
 my-workshop changes pull --paths                # bring only the agent's untracked notes back, verified

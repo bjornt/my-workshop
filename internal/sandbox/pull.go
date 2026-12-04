@@ -31,11 +31,14 @@ type integrateResult struct {
 // docs/adr/0006-changes-pull-integrate.md and
 // docs/adr/0009-escrow-repository.md). The fetch step's behavior, output, and
 // state recording are unchanged; only when it succeeds does Pull integrate.
+// The working-state step then applies what that fetch captured and recorded
+// into the escrow and the state directory (ADR 0010), not a second read of
+// the sandbox.
 func (p *Project) Pull(name string, opts PullOptions, ws workshop.Workshop, log Logger) error {
 	// st is loaded before the fetch, so the --force guard reads the tips
 	// recorded by the previous fetch — the values the user's branch was
 	// last moved to. Fetch overwrites st.Fetched with this round's tips.
-	name, st, tree, err := p.openSandbox(name)
+	name, st, _, err := p.openSandbox(name)
 	if err != nil {
 		return err
 	}
@@ -68,14 +71,14 @@ func (p *Project) Pull(name string, opts PullOptions, ws workshop.Workshop, log 
 		log("working-tree state not pulled: your branch is not at the sandbox's tip")
 		return nil
 	}
-	pw, err := p.readyWorkshop(name, tree, st, ws)
+	snap, err := p.loadWorkingState(name)
 	if err != nil {
 		if result.undo != "" {
 			log(result.undo)
 		}
 		return err
 	}
-	err = p.pullState(name, pw, opts.Force, log)
+	err = p.pullState(name, snap, opts.Force, log)
 	if result.undo != "" {
 		log(result.undo)
 	}
