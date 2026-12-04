@@ -147,7 +147,15 @@ func formatStatus(r sandbox.StatusReport) []string {
 	case r.BaseRefRemote:
 		base += " (base ref " + r.BaseRef + ")"
 	default:
-		base += " (base branch " + r.BaseRef + ")"
+		base += " (base branch " + r.BaseRef
+		if r.HostAhead > 0 {
+			noun := "commits"
+			if r.HostAhead == 1 {
+				noun = "commit"
+			}
+			base += fmt.Sprintf(", %d %s ahead", r.HostAhead, noun)
+		}
+		base += ")"
 	}
 	lines = append(lines, field("Base:", base))
 
@@ -252,6 +260,13 @@ func formatStatus(r sandbox.StatusReport) []string {
 			state = fmt.Sprintf("%d commits not fetched", b.Unfetched)
 		}
 		fmt.Fprintf(tw, "    %s\t%s\t%s\n", b.Name, shortSHA(b.Tip), state)
+	}
+	if r.HostAhead > 0 && r.HostTip != "" && r.BaseRef != "" {
+		noun := "commits"
+		if r.HostAhead == 1 {
+			noun = "commit"
+		}
+		fmt.Fprintf(tw, "    %s (host)\t%s\t%d %s ahead\n", r.BaseRef, shortSHA(r.HostTip), r.HostAhead, noun)
 	}
 	if err := tw.Flush(); err != nil {
 		return append(lines, field("Branches:", "unavailable: "+err.Error()))

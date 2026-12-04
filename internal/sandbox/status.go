@@ -52,6 +52,11 @@ type StatusReport struct {
 	// BaseFromPush is true when the base is the tip recorded by the last push
 	// of BaseRef, so a rejected branch should be rebased onto host/BaseRef.
 	BaseFromPush bool
+	// HostAhead is the number of commits the host's BaseRef is ahead of the
+	// sandbox base; 0 when they are at the same commit or cannot be compared.
+	HostAhead int
+	// HostTip is the full SHA of the host BaseRef tip; "" when not a local branch.
+	HostTip string
 	// SignedTip is the branch tip recorded by 'changes pull --re-sign'; ""
 	// when no signed tip is recorded.
 	SignedTip string
@@ -139,6 +144,9 @@ func (p *Project) Status(name string, ws workshop.Workshop) (StatusReport, error
 		BaseRefRemote: baseRefRemote(p.Repo, st.BaseRef),
 		BaseFromPush:  st.BaseRef != "" && st.Pushed[st.BaseRef] == st.Base,
 		SignedTip:     st.SignedTip,
+	}
+	if st.BaseRef != "" && !r.BaseRefRemote {
+		r.HostAhead, r.HostTip = hostAhead(p.Repo, st.BaseRef, st.Base)
 	}
 	if st.LastFetch != nil {
 		lf := *st.LastFetch
@@ -272,6 +280,25 @@ func hostDirtyFiles(repo string) []string {
 		}
 	}
 	return lines
+}
+
+// hostAhead counts how many commits the host ref is ahead of base and returns
+// the ref's tip SHA. It returns (0, "") when they are at the same commit or
+// cannot be compared.
+func hostAhead(repo, ref, base string) (int, string) {
+	out, err := runGit(repo, "rev-list", "--count", base+".."+ref)
+	if err != nil {
+		return 0, ""
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || n == 0 {
+		return 0, ""
+	}
+	tip, err := runGit(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return n, ""
+	}
+	return n, strings.TrimSpace(tip)
 }
 
 // collectBothMtimes runs a single workshop exec to stat every path in

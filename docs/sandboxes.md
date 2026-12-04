@@ -925,6 +925,7 @@ Sandbox fix-login (active)
     sandbox/fix-login  e4f5a6b  3 commits not fetched
     spike              0a1b2c3  nothing to fetch
     old-idea           9d8e7f6  does not contain the base 1a2b3c4; the next fetch will reject it
+    main (host)        d9e8f7g  2 commits ahead
 ```
 
 Line by line:
@@ -934,12 +935,12 @@ Line by line:
 | `Directory:` | The clone directory. When it is gone: `PATH (missing; remove the sandbox with 'my-workshop sandbox delete NAME')`. |
 | `Workshop:` | `Ready, hostname HOST`; `Ready` when Workshop reports no hostname; any other Workshop status verbatim (`Stopped`, `Off`, …); `Missing` when the directory is gone; `Unknown (ERROR)` when Workshop cannot report a status. |
 | `Definition:` | `matches the trusted copy`, or `changed in the sandbox (REASON); restored from the trusted copy`. Omitted when the directory is gone. |
-| `Base:` | The trusted base commit with `(base branch REF)`, `(base ref REF)` for a remote-tracking base ref, or `(no base ref)`. |
+| `Base:` | The trusted base commit with `(base branch REF)`, `(base ref REF)` for a remote-tracking base ref, or `(no base ref)`. When the host's base-ref branch has moved past the sandbox base it adds `, N commit(s) ahead`. |
 | `Signed tip:` | The signed tip recorded by `changes pull --re-sign`, when one exists. |
 | `Last fetch:` | `never`; `DATE UTC, passed verification`; or `DATE UTC, failed:` followed by the recorded error, indented. |
 | `HEAD:` | `BRANCH at SHORT`, `detached at SHORT`, or `BRANCH (no commits yet)`. |
 | `Working tree:` | `clean (host and sandbox)`, or a three-category comparison of files dirty on the host, in the sandbox, or on both sides. Each category lists up to 20 `git status --porcelain` lines. When the same path is dirty on both sides, the category includes an age indicator: `host newer`, `sandbox newer`, or `age unknown` when the workshop is not Ready or the mtime lookup fails. |
-| `Branches:` | `none`, or one row per local sandbox branch: name, short tip, and state. |
+| `Branches:` | `none`, or one row per local sandbox branch: name, short tip, and state. When the sandbox's host branch is ahead of the sandbox base, an additional `REF (host)` row shows the host tip and how many commits ahead it is. |
 
 Branch states:
 
@@ -951,6 +952,11 @@ Branch states:
   branch's history was rewritten or the base was dropped. When the base was
   last moved by a push of the base ref, the line ends with
   `(rebase or merge it onto host/REF)`.
+
+A `REF (host)` row appears when the host's base-ref branch has advanced
+past the sandbox base: `main (host)  5ea013e  1 commit ahead`. It is not
+a sandbox branch — it is the state of the host repository — and is included
+so the ahead count is visible without scanning the Base line.
 
 The `HEAD`, working-tree, and branch details come from Git running inside
 the workshop, and they are advisory: a sandbox could report anything.
