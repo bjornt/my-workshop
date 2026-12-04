@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/bjornt/my-workshop/internal/testsupport/gitenv"
+	"github.com/bjornt/my-workshop/internal/testsupport/gpgenv"
 )
 
 func TestStatusCleanSandbox(t *testing.T) {
@@ -645,5 +647,209 @@ func TestWorkingTreeDiffClean(t *testing.T) {
 	}
 	if len(r.WorkingDiff.HostOnly) != 0 || len(r.WorkingDiff.SandboxOnly) != 0 || len(r.WorkingDiff.BothDiffer) != 0 {
 		t.Fatalf("WorkingDiff should be empty for clean trees, got %+v", r.WorkingDiff)
+	}
+}
+
+func TestStatusEscrowAbsentBeforeFetch(t *testing.T) {
+	p, fake, _ := fetchProject(t)
+
+	r, err := p.Status("one", fake)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if r.Escrow != nil || r.EscrowError != "" {
+		t.Fatalf("Escrow = %+v, EscrowError = %q; want nil and empty", r.Escrow, r.EscrowError)
+	}
+}
+
+func TestStatusEscrowCommits(t *testing.T) {
+	p, fake, tree := fetchProject(t)
+	gitenv.RunGit(t, ".", "config", "user.email", "host@example.com")
+	st, err := p.load("one")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	agentCommit(t, tree, "a.txt", "a\n", "first")
+	if err := p.Fetch("one", fake, noopLogger); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+
+	r, err := p.Status("one", fake)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if r.Escrow == nil {
+		t.Fatal("Escrow should be reported after a fetch")
+	}
+	if r.Escrow.Path != p.EscrowDir("one") {
+		t.Fatalf("Escrow.Path = %q, want %q", r.Escrow.Path, p.EscrowDir("one"))
+	}
+	if r.Escrow.Base != st.Base {
+		t.Fatalf("Escrow.Base = %q, want %q", r.Escrow.Base, st.Base)
+	}
+	if len(r.Escrow.Branches) == 0 {
+		t.Fatal("Escrow should list the sandbox branch")
+	}
+	b := r.Escrow.Branches[0]
+	if b.Name != "sandbox/one" || b.Count != 1 || b.Integrated {
+		t.Fatalf("branch = %+v, want sandbox/one with 1 commit, not integrated", b)
+	}
+	if len(b.Commits) != 1 {
+		t.Fatalf("Commits = %d, want 1", len(b.Commits))
+	}
+	c := b.Commits[0]
+	if c.Subject != "first" || c.Signature != "N" {
+		t.Fatalf("commit = %+v, want subject first and signature N", c)
+	}
+	wantFlags := " [author: Dev <dev@example.com>] [committer: Dev <dev@example.com>]"
+	if c.Flags != wantFlags {
+		t.Fatalf("Flags = %q, want %q", c.Flags, wantFlags)
+	}
+
+	gitenv.RunGit(t, ".", "fetch", p.EscrowDir("one"), "sandbox/one:refs/heads/taken")
+	r, err = p.Status("one", fake)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if !r.Escrow.Branches[0].Integrated {
+		t.Fatal("the escrow branch should be integrated once the host has a ref to its tip")
+	}
+}
+
+func TestStatusEscrowSignedCommit(t *testing.T) {
+	p, fake, tree := fetchProject(t)
+	gpgenv.NewKey(t, ".")
+	agent(t, tree, "-c", "user.signingkey=test@example.com", "commit", "-S", "--allow-empty", "-m", "signed")
+	if err := p.Fetch("one", fake, noopLogger); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+
+	r, err := p.Status("one", fake)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if r.Escrow == nil || len(r.Escrow.Branches) == 0 {
+		t.Fatal("Escrow should list the sandbox branch")
+	}
+	for _, c := range r.Escrow.Branches[0].Commits {
+		if c.Subject != "signed" {
+			continue
+		}
+		if c.Signature != "G" || c.Signer != "Test User <test@example.com>" {
+			t.Fatalf("commit = %+v, want a good signature from the test key", c)
+		}
+		return
+	}
+	t.Fatal("the signed commit is missing from the escrow report")
+}
+
+func TestStatusEscrowSanitizesSubject(t *testing.T) {
+	p, fake, tree := fetchProject(t)
+	agent(t, tree, "commit", "--allow-empty", "-m", "evil \x1b]0;pwned\x07 subject")
+	if err := p.Fetch("one", fake, noopLogger); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+
+	r, err := p.Status("one", fake)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if r.Escrow == nil || len(r.Escrow.Branches) == 0 || len(r.Escrow.Branches[0].Commits) == 0 {
+		t.Fatal("Escrow should list the agent commit")
+	}
+	subject := r.Escrow.Branches[0].Commits[0].Subject
+	if strings.ContainsAny(subject, "\x1b\x07") {
+		t.Fatalf("subject = %q, want control characters replaced", subject)
+	}
+	if !strings.Contains(subject, "evil") || !strings.Contains(subject, "subject") {
+		t.Fatalf("subject = %q, want the text retained", subject)
+	}
+}
+
+func TestStatusEscrowCapsCommits(t *testing.T) {
+	p, fake, tree := fetchProject(t)
+	for i := range 21 {
+		agent(t, tree, "commit", "--allow-empty", "-m", fmt.Sprintf("c%d", i))
+	}
+	if err := p.Fetch("one", fake, noopLogger); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+
+	r, err := p.Status("one", fake)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	b := r.Escrow.Branches[0]
+	if b.Count != 21 || len(b.Commits) != 20 {
+		t.Fatalf("branch = %+v, want Count 21 and 20 listed commits", b)
+	}
+	if b.Commits[0].Subject != "c20" {
+		t.Fatalf("newest subject = %q, want c20", b.Commits[0].Subject)
+	}
+}
+
+func TestStatusEscrowWhenStopped(t *testing.T) {
+	p, fake, tree := fetchProject(t)
+	agentCommit(t, tree, "a.txt", "a\n", "a")
+	if err := p.Fetch("one", fake, noopLogger); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	fake.Project(tree).State = "Stopped"
+
+	r, err := p.Status("one", fake)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if r.Workshop != "Stopped" || r.Git != nil {
+		t.Fatalf("Workshop/Git = %q/%+v, want Stopped/nil", r.Workshop, r.Git)
+	}
+	if r.Escrow == nil || len(r.Escrow.Branches) == 0 || len(r.Escrow.Branches[0].Commits) == 0 {
+		t.Fatal("the escrow report should be present while the workshop is stopped")
+	}
+	if got := r.Escrow.Branches[0].Commits[0].Subject; got != "a" {
+		t.Fatalf("subject = %q, want a", got)
+	}
+}
+
+func TestStatusEscrowWhenCloneMissing(t *testing.T) {
+	p, fake, tree := fetchProject(t)
+	agentCommit(t, tree, "a.txt", "a\n", "a")
+	if err := p.Fetch("one", fake, noopLogger); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if err := os.RemoveAll(tree); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := p.Status("one", fake)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if r.Workshop != "Missing" {
+		t.Fatalf("Workshop = %q, want Missing", r.Workshop)
+	}
+	if r.Escrow == nil || len(r.Escrow.Branches) == 0 || len(r.Escrow.Branches[0].Commits) == 0 {
+		t.Fatal("the escrow report should be present when the clone directory is gone")
+	}
+}
+
+func TestStatusEscrowMainBranchFirst(t *testing.T) {
+	p, fake, tree := fetchProject(t)
+	agent(t, tree, "checkout", "-b", "aaa")
+	agentCommit(t, tree, "s.txt", "s\n", "s")
+	agent(t, tree, "checkout", "sandbox/one")
+	if err := p.Fetch("one", fake, noopLogger); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+
+	r, err := p.Status("one", fake)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if len(r.Escrow.Branches) != 2 {
+		t.Fatalf("Branches = %+v, want sandbox/one and aaa", r.Escrow.Branches)
+	}
+	if r.Escrow.Branches[0].Name != "sandbox/one" || r.Escrow.Branches[1].Name != "aaa" {
+		t.Fatalf("branch order = %q, %q; want sandbox/one, aaa", r.Escrow.Branches[0].Name, r.Escrow.Branches[1].Name)
 	}
 }

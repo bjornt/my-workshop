@@ -103,14 +103,17 @@ func runInfoAll(p *sandbox.Project, ws workshop.Workshop, log yamlconfig.Logger)
 	return nil
 }
 
+// statusField renders one labelled report line.
+func statusField(label, value string) string {
+	return fmt.Sprintf("  %-13s %s", label, value)
+}
+
+// oneLine replaces newlines so a multi-line value fits one report line.
+func oneLine(s string) string { return strings.ReplaceAll(s, "\n", " ") }
+
 // formatStatus renders a StatusReport as the lines the info command prints,
 // in the layout documented in docs/sandboxes.md.
 func formatStatus(r sandbox.StatusReport) []string {
-	field := func(label, value string) string {
-		return fmt.Sprintf("  %-13s %s", label, value)
-	}
-	spacey := func(s string) string { return strings.ReplaceAll(s, "\n", " ") }
-
 	title := "Sandbox " + r.Name
 	if r.Active {
 		title += " (active)"
@@ -121,15 +124,15 @@ func formatStatus(r sandbox.StatusReport) []string {
 	if r.Workshop == "Missing" {
 		dir += fmt.Sprintf(" (missing; remove the sandbox with 'my-workshop sandbox delete %s')", r.Name)
 	}
-	lines = append(lines, field("Directory:", dir))
+	lines = append(lines, statusField("Directory:", dir))
 
 	switch {
 	case r.Workshop == "Unknown":
-		lines = append(lines, field("Workshop:", "Unknown ("+spacey(r.WorkshopError)+")"))
+		lines = append(lines, statusField("Workshop:", "Unknown ("+oneLine(r.WorkshopError)+")"))
 	case r.Workshop == "Ready" && r.Hostname != "":
-		lines = append(lines, field("Workshop:", "Ready, hostname "+r.Hostname))
+		lines = append(lines, statusField("Workshop:", "Ready, hostname "+r.Hostname))
 	default:
-		lines = append(lines, field("Workshop:", r.Workshop))
+		lines = append(lines, statusField("Workshop:", r.Workshop))
 	}
 
 	if r.Workshop != "Missing" {
@@ -137,7 +140,7 @@ func formatStatus(r sandbox.StatusReport) []string {
 		if r.DefinitionChange != "" {
 			def = "changed in the sandbox (" + r.DefinitionChange + "); restored from the trusted copy"
 		}
-		lines = append(lines, field("Definition:", def))
+		lines = append(lines, statusField("Definition:", def))
 	}
 
 	base := shortSHA(r.Base)
@@ -157,28 +160,42 @@ func formatStatus(r sandbox.StatusReport) []string {
 		}
 		base += ")"
 	}
-	lines = append(lines, field("Base:", base))
+	lines = append(lines, statusField("Base:", base))
 
 	if r.SignedTip != "" {
-		lines = append(lines, field("Signed tip:", shortSHA(r.SignedTip)))
+		lines = append(lines, statusField("Signed tip:", shortSHA(r.SignedTip)))
 	}
 
 	at := r.LastFetch
 	switch {
 	case at == nil:
-		lines = append(lines, field("Last fetch:", "never"))
+		lines = append(lines, statusField("Last fetch:", "never"))
 	case at.Error == "":
-		lines = append(lines, field("Last fetch:", at.At.UTC().Format("2006-01-02 15:04 UTC")+", passed verification"))
+		lines = append(lines, statusField("Last fetch:", at.At.UTC().Format("2006-01-02 15:04 UTC")+", passed verification"))
 	default:
-		lines = append(lines, field("Last fetch:", at.At.UTC().Format("2006-01-02 15:04 UTC")+", failed:"))
+		lines = append(lines, statusField("Last fetch:", at.At.UTC().Format("2006-01-02 15:04 UTC")+", failed:"))
 		for _, l := range strings.Split(at.Error, "\n") {
 			lines = append(lines, "    "+l)
 		}
 	}
 
-	if r.Workshop == "Missing" {
-		return lines
+	lines = append(lines, formatEscrow(r)...)
+	lines = append(lines, formatGit(r)...)
+	if next := nextSteps(r); len(next) > 0 {
+		lines = append(lines, "  Next:")
+		for _, n := range next {
+			lines = append(lines, "    "+n)
+		}
 	}
+	return lines
+}
+
+// formatGit renders the Git-derived lines of the report.
+func formatGit(r sandbox.StatusReport) []string {
+	if r.Workshop == "Missing" {
+		return nil
+	}
+	var lines []string
 
 	var git string
 	switch {
@@ -189,10 +206,10 @@ func formatStatus(r sandbox.StatusReport) []string {
 	case r.Workshop != "Ready":
 		git = "not available while the workshop is " + r.Workshop
 	case r.Git == nil:
-		git = "unavailable: " + spacey(r.GitError)
+		git = "unavailable: " + oneLine(r.GitError)
 	}
 	if git != "" {
-		lines = append(lines, field("Git:", git))
+		lines = append(lines, statusField("Git:", git))
 		return lines
 	}
 
@@ -205,7 +222,7 @@ func formatStatus(r sandbox.StatusReport) []string {
 	case r.Git.HeadCommit != "":
 		head = "detached at " + shortSHA(r.Git.HeadCommit)
 	}
-	lines = append(lines, field("HEAD:", head))
+	lines = append(lines, statusField("HEAD:", head))
 
 	if r.WorkingDiff == nil {
 		// Backward-compatible: sandbox-only display when comparison unavailable.
@@ -213,11 +230,11 @@ func formatStatus(r sandbox.StatusReport) []string {
 		n := len(r.Git.Changes)
 		switch n {
 		case 0:
-			lines = append(lines, field("Working tree:", "clean"))
+			lines = append(lines, statusField("Working tree:", "clean"))
 		case 1:
-			lines = append(lines, field("Working tree:", "1 changed or untracked path"))
+			lines = append(lines, statusField("Working tree:", "1 changed or untracked path"))
 		default:
-			lines = append(lines, field("Working tree:", fmt.Sprintf("%d changed or untracked paths", n)))
+			lines = append(lines, statusField("Working tree:", fmt.Sprintf("%d changed or untracked paths", n)))
 		}
 		for _, c := range r.Git.Changes[:min(n, maxChanges)] {
 			lines = append(lines, "    "+c)
@@ -228,7 +245,7 @@ func formatStatus(r sandbox.StatusReport) []string {
 	} else {
 		diff := r.WorkingDiff
 		if len(diff.HostOnly) == 0 && len(diff.SandboxOnly) == 0 && len(diff.BothDiffer) == 0 {
-			lines = append(lines, field("Working tree:", "clean (host and sandbox)"))
+			lines = append(lines, statusField("Working tree:", "clean (host and sandbox)"))
 		} else {
 			lines = append(lines, "  Working tree:")
 			lines = append(lines, formatDiffCategory("Host", "not in sandbox", diff.HostOnly, maxChanges)...)
@@ -238,7 +255,7 @@ func formatStatus(r sandbox.StatusReport) []string {
 	}
 
 	if len(r.Git.Branches) == 0 {
-		lines = append(lines, field("Branches:", "none"))
+		lines = append(lines, statusField("Branches:", "none"))
 		return lines
 	}
 	lines = append(lines, "  Branches:")
@@ -254,10 +271,8 @@ func formatStatus(r sandbox.StatusReport) []string {
 			}
 		case b.Unfetched == 0:
 			state = "nothing to fetch"
-		case b.Unfetched == 1:
-			state = "1 commit not fetched"
 		default:
-			state = fmt.Sprintf("%d commits not fetched", b.Unfetched)
+			state = commitsNotFetched(b.Unfetched, r.Escrow != nil)
 		}
 		if r.HostAhead > 0 && r.BaseRef != "" && b.Name == "sandbox/"+r.Name {
 			noun := "commits"
@@ -276,10 +291,162 @@ func formatStatus(r sandbox.StatusReport) []string {
 		fmt.Fprintf(tw, "    %s (host)\t%s\t%d %s ahead\n", r.BaseRef, shortSHA(r.HostTip), r.HostAhead, noun)
 	}
 	if err := tw.Flush(); err != nil {
-		return append(lines, field("Branches:", "unavailable: "+err.Error()))
+		return append(lines, statusField("Branches:", "unavailable: "+err.Error()))
 	}
 	lines = append(lines, strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")...)
 	return lines
+}
+
+// commitsNotFetched renders a branch's commit count that the next fetch
+// would bring: "since the last fetch" once an escrow exists.
+func commitsNotFetched(n int, fetched bool) string {
+	noun := "commits"
+	if n == 1 {
+		noun = "commit"
+	}
+	if fetched {
+		return fmt.Sprintf("%d %s since the last fetch", n, noun)
+	}
+	return fmt.Sprintf("%d %s not fetched", n, noun)
+}
+
+// formatEscrow renders the Escrow: line and the Fetched: block.
+func formatEscrow(r sandbox.StatusReport) []string {
+	if r.Escrow == nil {
+		return []string{statusField("Escrow:", "none yet; 'my-workshop changes fetch' creates it")}
+	}
+	lines := []string{statusField("Escrow:", r.Escrow.Path)}
+	switch {
+	case r.EscrowError != "":
+		return append(lines, statusField("Fetched:", "unavailable: "+oneLine(r.EscrowError)))
+	case len(r.Escrow.Branches) == 0:
+		return append(lines, statusField("Fetched:", "none"))
+	}
+	lines = append(lines, "  Fetched:")
+	for _, b := range r.Escrow.Branches {
+		line := fmt.Sprintf("    %s (%s): %s", b.Name, shortSHA(b.Tip), countSinceBase(b.Count))
+		if b.Count > 0 {
+			if b.Integrated {
+				line += ", integrated"
+			} else {
+				line += ", not integrated"
+			}
+		}
+		if r.Git != nil && !branchPresent(r.Git.Branches, b.Name) {
+			line += ", no longer in the sandbox"
+		}
+		lines = append(lines, line)
+		for _, c := range b.Commits {
+			lines = append(lines, fmt.Sprintf("      %s %s%s %s",
+				shortSHA(c.SHA), c.Subject, c.Flags, signatureFlag(c.Signature, c.Signer)))
+		}
+		if b.Count > len(b.Commits) {
+			lines = append(lines, fmt.Sprintf("      … and %d more", b.Count-len(b.Commits)))
+		}
+		if b.Name == "sandbox/"+r.Name && b.Count > 0 && !b.Integrated && hasUnsigned(b.Commits) {
+			lines = append(lines, "      unsigned: 'my-workshop changes pull --re-sign' signs these commits as they land")
+		}
+	}
+	return lines
+}
+
+// countSinceBase renders the number of commits an escrow branch has beyond
+// the base it was fetched against.
+func countSinceBase(n int) string {
+	switch n {
+	case 0:
+		return "no commits since the base"
+	case 1:
+		return "1 commit since the base"
+	}
+	return fmt.Sprintf("%d commits since the base", n)
+}
+
+// branchPresent reports whether the sandbox's branch list has name.
+func branchPresent(branches []sandbox.BranchStatus, name string) bool {
+	for _, b := range branches {
+		if b.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// hasUnsigned reports whether any listed commit is unsigned.
+func hasUnsigned(commits []sandbox.EscrowCommit) bool {
+	for _, c := range commits {
+		if c.Signature == "N" {
+			return true
+		}
+	}
+	return false
+}
+
+// signatureFlag renders Git's %G? code as the bracketed flag info prints.
+func signatureFlag(code, signer string) string {
+	with := func(label string) string {
+		if signer == "" {
+			return "[" + label + "]"
+		}
+		return "[" + label + ": " + signer + "]"
+	}
+	switch code {
+	case "G":
+		return with("signed")
+	case "U":
+		return with("signed, unknown validity")
+	case "X":
+		return with("signed, signature expired")
+	case "Y":
+		return with("signed, key expired")
+	case "R":
+		return with("signed, key revoked")
+	case "B":
+		return "[bad signature]"
+	case "E":
+		return "[signature not checked: key or tool missing]"
+	case "N":
+		return "[unsigned]"
+	}
+	return "[signature status " + code + "]"
+}
+
+// nextSteps lists the commands info suggests, in order: fetch new sandbox
+// commits, review and integrate the escrow's main branch, and bring in its
+// other branches.
+func nextSteps(r sandbox.StatusReport) []string {
+	var steps []string
+	if r.Git != nil {
+		for _, b := range r.Git.Branches {
+			if b.ContainsBase && b.Unfetched > 0 {
+				steps = append(steps, "my-workshop changes fetch  (the sandbox has commits that are not in the escrow)")
+				break
+			}
+		}
+	}
+	if r.Escrow == nil || r.EscrowError != "" {
+		return steps
+	}
+	main := "sandbox/" + r.Name
+	for _, b := range r.Escrow.Branches {
+		if b.Name != main || b.Count == 0 || b.Integrated {
+			continue
+		}
+		steps = append(steps, fmt.Sprintf("git -C %s log -p @{upstream}..  (review the fetched commits)", r.Escrow.QuotedPath))
+		if r.HostBranch != "" {
+			steps = append(steps, fmt.Sprintf("my-workshop changes pull  (integrate the fetched commits into %s)", r.HostBranch))
+		} else {
+			steps = append(steps, fmt.Sprintf("git fetch %s sandbox/%s && git merge FETCH_HEAD  (integrate by hand; the sandbox is not tied to a branch)", r.Escrow.QuotedPath, r.Name))
+		}
+		break
+	}
+	for _, b := range r.Escrow.Branches {
+		if b.Name == main || b.Count == 0 || b.Integrated {
+			continue
+		}
+		steps = append(steps, fmt.Sprintf("git fetch %s %s:%s  (bring in branch %s)", r.Escrow.QuotedPath, b.Name, b.Name, b.Name))
+	}
+	return steps
 }
 
 const maxChanges = 20

@@ -921,10 +921,11 @@ itself (see
 
 `my-workshop info [NAME]` reports how one sandbox is doing: whether its
 workshop is running, what the agent is working on, whether work has not been
-fetched yet, whether the last fetch passed verification, and whether the
-agent changed the sandbox's Workshop definition. `NAME` defaults to the
-[resolved sandbox](#branches-and-sandboxes); `my-workshop info --all` lists
-every sandbox instead (see [Info](#info)). The first argument `info` selects
+fetched yet, what the escrow holds with commit subjects and signature status,
+which command to run next, whether the last fetch passed verification, and
+whether the agent changed the sandbox's Workshop definition. `NAME` defaults
+to the [resolved sandbox](#branches-and-sandboxes); `my-workshop info --all`
+lists every sandbox instead (see [Info](#info)). The first argument `info` selects
 this command, so a workshop YAML literally named `info` must be written as
 `./info` for the deprecated bare command. `my-workshop status` and
 `my-workshop sandbox status` are gone — a clean cutover, no alias — and fail
@@ -933,24 +934,32 @@ with `'my-workshop status' was replaced by 'my-workshop info'` and
 
 ```console
 $ my-workshop info
-+ workshop list --project /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login --no-headers
 Sandbox fix-login (active)
   Directory:    /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/trees/app-fix-login
   Workshop:     Ready, hostname dev.app-fix-login.wp
   Definition:   matches the trusted copy
-  Base:         1a2b3c4 (base branch main)
-  Last fetch:   2026-11-06 14:03 UTC, passed verification
-  HEAD:         sandbox/fix-login at e4f5a6b
-  Working tree:
-    Sandbox (2 paths not on host):
-       M src/login.go
-      ?? notes.md
+  Base:         1a2b3c4 (base branch fix-login)
+  Last fetch:   2026-12-04 10:15 UTC, passed verification
+  Escrow:       /home/me/.local/share/my-workshop/projects/app-5d41402abc4b/sandboxes/fix-login/escrow
+  Fetched:
+    sandbox/fix-login (e4f5a6b): 2 commits since the base, not integrated
+      e4f5a6b Fix login redirect [author: Agent <agent@example.com>] [unsigned]
+      5d6e7f8 Add parser test [author: Agent <agent@example.com>] [unsigned]
+      unsigned: 'my-workshop changes pull --re-sign' signs these commits as they land
+    spike (0a1b2c3): 1 commit since the base, not integrated
+      0a1b2c3 Try a different parser [signed: Test User <test@example.com>]
+    old-idea (2b3c4d5): 1 commit since the base, integrated, no longer in the sandbox
+      2b3c4d5 Old approach [unsigned]
+  HEAD:         sandbox/fix-login at f00ba12
+  Working tree: clean (host and sandbox)
   Branches:
-    sandbox/fix-login  e4f5a6b  3 commits not fetched
+    sandbox/fix-login  f00ba12  1 commit since the last fetch
     spike              0a1b2c3  nothing to fetch
-    old-idea           9d8e7f6  does not contain the base 1a2b3c4; the next fetch will reject it
-    main (host)        d9e8f7g  2 commits ahead
-    sandbox/main       a18e2be  nothing to fetch — merge host/main to pick up 2 host commits
+  Next:
+    my-workshop changes fetch  (the sandbox has commits that are not in the escrow)
+    git -C '/home/me/.local/share/my-workshop/projects/app-5d41402abc4b/sandboxes/fix-login/escrow' log -p @{upstream}..  (review the fetched commits)
+    my-workshop changes pull  (integrate the fetched commits into fix-login)
+    git fetch '/home/me/.local/share/my-workshop/projects/app-5d41402abc4b/sandboxes/fix-login/escrow' spike:spike  (bring in branch spike)
 ```
 
 Line by line:
@@ -963,9 +972,50 @@ Line by line:
 | `Base:` | The trusted base commit with `(base branch REF)`, `(base ref REF)` for a remote-tracking base ref, or `(no base ref)`. When the host's base-ref branch has moved past the sandbox base it adds `, N commit(s) ahead`. |
 | `Signed tip:` | The signed tip recorded by `changes pull --re-sign`, when one exists. |
 | `Last fetch:` | `never`; `DATE UTC, passed verification`; or `DATE UTC, failed:` followed by the recorded error, indented. |
+| `Escrow:` | The escrow repository's path. Before the first fetch: `none yet; 'my-workshop changes fetch' creates it`. |
+| `Fetched:` | `none`, `unavailable: ERROR`, or one line per escrow branch: `NAME (SHORT): N commits since the base`, then `, integrated` or `, not integrated` when it has commits, and `, no longer in the sandbox` when the workshop is `Ready` and the branch no longer exists there. Up to 20 commit lines follow each branch, newest first, as `SHORT SUBJECT FLAGS`, then `… and N more` when there are more. When the main branch is not integrated and any listed commit is unsigned, an `unsigned: …` line follows its commits. |
 | `HEAD:` | `BRANCH at SHORT`, `detached at SHORT`, or `BRANCH (no commits yet)`. |
 | `Working tree:` | `clean (host and sandbox)`, or a three-category comparison of files dirty on the host, in the sandbox, or on both sides. Each category lists up to 20 `git status --porcelain` lines. When the same path is dirty on both sides, the category includes an age indicator: `host newer`, `sandbox newer`, or `age unknown` when the workshop is not Ready or the mtime lookup fails. |
 | `Branches:` | `none`, or one row per local sandbox branch: name, short tip, and state. When the sandbox's host branch is ahead of the sandbox base, an additional `REF (host)` row shows the host tip and how many commits ahead it is. |
+| `Next:` | The commands for the next step, in order: `my-workshop changes fetch` when the sandbox has commits that are not in the escrow; the review command and `my-workshop changes pull` (or a by-hand fetch and merge when the sandbox is not tied to a branch) while the escrow's main branch is not integrated; and a `git fetch` per other unintegrated escrow branch. Omitted when there is nothing to do. |
+
+The `Fetched:` block lists `sandbox/NAME` first, then the other escrow
+branches by name. "Since the base" means since the commit the escrow was
+fetched against; "integrated" uses the same rule as
+[deleting a sandbox](#deleting-a-sandbox), so a branch the agent deleted
+after a fetch still counts. Each commit line is `SHORT SUBJECT FLAGS`, newest
+first, at most 20 per branch, followed by `… and N more` when the branch has
+more. `[merge]`, `[author: NAME <EMAIL>]`, and `[committer: NAME <EMAIL>]`
+mean the same as in the fetch report (see
+[the verified fetch step](#the-verified-fetch-step)); a signature flag is
+always present:
+
+| Flag | Meaning (Git's `%G?`) |
+| --- | --- |
+| `[signed: SIGNER]` | Good signature from a trusted key (`G`). |
+| `[signed, unknown validity: SIGNER]` | Good signature, key not trusted (`U`). |
+| `[signed, signature expired: SIGNER]` | `X`. |
+| `[signed, key expired: SIGNER]` | `Y`. |
+| `[signed, key revoked: SIGNER]` | `R`. |
+| `[bad signature]` | `B`. |
+| `[signature not checked: key or tool missing]` | `E`. |
+| `[unsigned]` | `N`. |
+
+`: SIGNER` is left out when Git reports no signer. Signature status is
+checked by Git on the host with your repository's configuration (including
+repository-local `gpg.*` settings) and your keyring, against the verified
+objects in the escrow. When the escrow's main branch is not integrated and
+any listed commit is unsigned, the block ends with
+`unsigned: 'my-workshop changes pull --re-sign' signs these commits as they land`.
+Control characters in commit subjects, identities, signers, and branch names
+are replaced, as in the fetch report.
+
+The `Next:` block is printed last and lists, in order, the commands for the
+next step: `my-workshop changes fetch` when a branch that contains the base
+has commits since the last fetch; `git -C 'ESCROW' log -p @{upstream}..` and
+`my-workshop changes pull` while the escrow's main branch is not integrated
+(a by-hand `git fetch` and merge when the sandbox is not tied to a branch);
+and a `git fetch` for every other escrow branch that is not integrated.
 
 Branch states:
 
@@ -973,8 +1023,11 @@ Branch states:
   previously fetched tip, or a previously pushed tip. When the host is ahead
   of the sandbox base, the primary sandbox branch appends
   `— merge host/REF to pick up N host commit(s)`.
-- `1 commit not fetched` / `N commits not fetched`: commits that the next
-  `changes pull` would bring in.
+- `1 commit since the last fetch` / `N commits since the last fetch`:
+  commits that the next `changes fetch` or `changes pull` would bring in,
+  once the escrow exists.
+- `1 commit not fetched` / `N commits not fetched`: the same, before the
+  first fetch.
 - `does not contain the base SHORT; the next fetch will reject it`: the
   branch's history was rewritten or the base was dropped. When the base was
   last moved by a push of the base ref, the line ends with
@@ -988,11 +1041,14 @@ so the ahead count is visible without scanning the Base line.
 The `HEAD`, working-tree, and branch details come from Git running inside
 the workshop, and they are advisory: a sandbox could report anything.
 `changes pull` remains the authoritative check — it verifies the transferred
-objects and the base rule before any ref moves.
+objects and the base rule before any ref moves. The `Escrow:` and `Fetched:`
+lines are different: they are read on the host from the verified objects the
+fetch landed in the escrow, and they are not advisory.
 
 When the workshop is not `Ready`, the report keeps every line that needs no
-running workshop (directory, workshop state, definition, base, last fetch)
-and replaces the Git lines with one line:
+running workshop (directory, workshop state, definition, base, last fetch,
+escrow, fetched commits, and next steps) and replaces the Git lines with one
+line:
 
 ```text
   Git:          not available while the workshop is Stopped; start it with 'workshop start --project PATH'
@@ -1001,9 +1057,9 @@ and replaces the Git lines with one line:
 For any other state the hint is omitted
 (`not available while the workshop is Off`). When Workshop cannot report a
 status, the line is `not available because Workshop could not report a status`.
-Info never starts, stops, or launches a workshop, and never falls back to
-running Git on the host. (Only the porcelain `launch` and `shell` manage the
-lifecycle; `info` reports.)
+Info never starts, stops, or launches a workshop, and never runs Git with
+the sandbox clone as the repository. (Only the porcelain `launch` and `shell`
+manage the lifecycle; `info` reports.)
 
 When the workshop is `Ready` but the Git details cannot be gathered or are
 not understood (Git missing inside the workshop, unexpected output), the Git
@@ -1016,7 +1072,15 @@ Sandbox fix-login (active)
   Directory:    /home/me/…/app-fix-login (missing; remove the sandbox with 'my-workshop sandbox delete fix-login')
   Workshop:     Missing
   Base:         1a2b3c4 (base branch main)
-  Last fetch:   never
+  Last fetch:   2026-12-04 10:15 UTC, passed verification
+  Escrow:       /home/me/…/sandboxes/fix-login/escrow
+  Fetched:
+    sandbox/fix-login (e4f5a6b): 1 commit since the base, not integrated
+      e4f5a6b Fix login redirect [author: Agent <agent@example.com>] [unsigned]
+      unsigned: 'my-workshop changes pull --re-sign' signs these commits as they land
+  Next:
+    git -C '/home/me/…/sandboxes/fix-login/escrow' log -p @{upstream}..  (review the fetched commits)
+    my-workshop changes pull  (integrate the fetched commits into fix-login)
 ```
 
 Info exits 0 whenever it prints a report, including reports of a stopped,

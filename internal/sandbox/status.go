@@ -60,6 +60,8 @@ type StatusReport struct {
 	// SignedTip is the branch tip recorded by 'changes pull --re-sign'; ""
 	// when no signed tip is recorded.
 	SignedTip string
+	// HostBranch is the host branch the sandbox belongs to; "" when untied.
+	HostBranch string
 	// Workshop is Workshop's status for the sandbox ("Ready", "Stopped",
 	// "Off", ...), "Missing" when the clone directory is gone, or "Unknown"
 	// when Workshop could not report one (see WorkshopError).
@@ -70,6 +72,11 @@ type StatusReport struct {
 	// copy; otherwise it says what changed, and Status restored the copy.
 	DefinitionChange string
 	LastFetch        *FetchResult
+	// Escrow describes the sandbox's escrow, read on the host; nil before
+	// the first fetch creates it. EscrowError says why its branches could
+	// not be read; Escrow is then non-nil with no branches.
+	Escrow      *EscrowReport
+	EscrowError string
 	// Git holds the details reported from inside a Ready workshop; nil
 	// otherwise. GitError says why they are missing although it is Ready.
 	Git      *GitStatus
@@ -111,6 +118,41 @@ type BothDiffEntry struct {
 	AgeKnown  bool   // false when workshop not Ready or stat failed
 }
 
+// maxEscrowCommits bounds the commits listed per escrow branch.
+const maxEscrowCommits = 20
+
+// EscrowReport is what the escrow holds. Strings that come from commits
+// are sanitized.
+type EscrowReport struct {
+	Path       string
+	QuotedPath string // Path single-quoted for a POSIX shell
+	Base       string // full base commit the escrow was fetched against
+	// Branches lists sandbox/NAME first, then the others by name.
+	Branches []EscrowBranch
+}
+
+// EscrowBranch is one branch of the escrow.
+type EscrowBranch struct {
+	Name       string // without refs/heads/
+	Tip        string
+	Count      int  // commits since Base
+	Integrated bool // only meaningful when Count > 0
+	// Commits holds at most maxEscrowCommits commits, newest first.
+	Commits []EscrowCommit
+}
+
+// EscrowCommit is one commit of an escrow branch.
+type EscrowCommit struct {
+	SHA     string
+	Subject string
+	// Flags is commitFlags' result: " [merge]", " [author: …]",
+	// " [committer: …]", or "".
+	Flags string
+	// Signature is Git's %G? code: G, B, U, X, Y, R, E, or N.
+	Signature string
+	Signer    string // Git's %GS; "" when there is none
+}
+
 var (
 	statusHeadLine   = regexp.MustCompile(`^head ([0-9a-f]{40}|[0-9a-f]{64}|-) (refs/heads/(.+)|-)$`)
 	statusBranchLine = regexp.MustCompile(`^branch ([0-9a-f]{40}|[0-9a-f]{64}) (yes|no) ([0-9]{1,9}) refs/heads/(.+)$`)
@@ -144,6 +186,7 @@ func (p *Project) Status(name string, ws workshop.Workshop) (StatusReport, error
 		BaseRefRemote: baseRefRemote(p.Repo, st.BaseRef),
 		BaseFromPush:  st.BaseRef != "" && st.Pushed[st.BaseRef] == st.Base,
 		SignedTip:     st.SignedTip,
+		HostBranch:    st.HostBranch,
 	}
 	if st.BaseRef != "" && !r.BaseRefRemote {
 		r.HostAhead, r.HostTip = hostAhead(p.Repo, st.BaseRef, st.Base)
@@ -153,6 +196,7 @@ func (p *Project) Status(name string, ws workshop.Workshop) (StatusReport, error
 		lf.Error = sanitize(lf.Error)
 		r.LastFetch = &lf
 	}
+	r.Escrow, r.EscrowError = p.escrowReport(name, st)
 	if _, err := os.Lstat(tree); err != nil {
 		if !os.IsNotExist(err) {
 			return StatusReport{}, err

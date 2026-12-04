@@ -111,6 +111,34 @@ func parseLog(out string) []commitInfo {
 	return commits
 }
 
+// userEmail returns repo's user.email, or "" when it is not set.
+func userEmail(repo string) string {
+	out, err := runGit(repo, "config", "user.email")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// commitFlags returns the flags the fetch report and info print after a
+// commit subject: " [merge]" for more than one parent, and the author and
+// committer when their email differs from email (case-insensitively).
+// With email "" only the merge flag is returned. The result is not
+// sanitized.
+func commitFlags(c commitInfo, email string) string {
+	flags := ""
+	if c.Parents > 1 {
+		flags += " [merge]"
+	}
+	if email != "" && !strings.EqualFold(c.AuthorEmail, email) {
+		flags += " [author: " + c.AuthorName + " <" + c.AuthorEmail + ">]"
+	}
+	if email != "" && !strings.EqualFold(c.CommitterEmail, email) {
+		flags += " [committer: " + c.CommitterName + " <" + c.CommitterEmail + ">]"
+	}
+	return flags
+}
+
 // openSandbox resolves name (the branch's sandbox when on a branch, or the
 // active one when detached, when empty), loads its state, and requires its
 // clone directory to exist.
@@ -303,10 +331,7 @@ func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclu
 		return errors.New(b.String())
 	}
 
-	email := ""
-	if out, err := runGit(p.Repo, "config", "user.email"); err == nil {
-		email = strings.TrimSpace(out)
-	}
+	email := userEmail(p.Repo)
 
 	// Build the report before moving any ref, so a git log failure aborts the
 	// fetch with nothing changed.
@@ -344,16 +369,7 @@ func (p *Project) fetchBundle(name string, st State, pw workshop.Workshop, exclu
 			lines = append(lines, "    compare with: git -C "+shellQuote(esc)+" range-diff "+shortSHA(prev)+"..."+shortSHA(h.Tip))
 		}
 		for _, c := range commits {
-			flags := ""
-			if c.Parents > 1 {
-				flags += " [merge]"
-			}
-			if email != "" && !strings.EqualFold(c.AuthorEmail, email) {
-				flags += " [author: " + c.AuthorName + " <" + c.AuthorEmail + ">]"
-			}
-			if email != "" && !strings.EqualFold(c.CommitterEmail, email) {
-				flags += " [committer: " + c.CommitterName + " <" + c.CommitterEmail + ">]"
-			}
+			flags := commitFlags(c, email)
 			lines = append(lines, sanitize("    "+shortSHA(c.SHA)+" "+c.Subject+flags))
 		}
 	}

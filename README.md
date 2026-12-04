@@ -84,7 +84,7 @@ From the project directory where you would normally run `workshop launch`:
 ```sh
 my-workshop launch                              # create or re-enter the current branch's sandbox
 my-workshop shell                               # enter it
-my-workshop info                                # check it: workshop, unfetched work, definition
+my-workshop info                                # check it: workshop, fetched commits and signatures, next steps
 my-workshop changes push                        # send host commits and working state to the sandbox
 my-workshop changes push --paths docs/specs     # copy only those untracked specs into the sandbox
 my-workshop changes fetch                       # fetch into the escrow and print its path, for review

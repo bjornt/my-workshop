@@ -963,6 +963,15 @@ func TestInfoEndToEnd(t *testing.T) {
 	}) {
 		t.Fatalf("status should log the sandbox/fix branch row, got:\n%s", strings.Join(first, "\n"))
 	}
+	for _, want := range []string{
+		"  Escrow:       none yet; 'my-workshop changes fetch' creates it",
+		"  Next:",
+		"    my-workshop changes fetch  (the sandbox has commits that are not in the escrow)",
+	} {
+		if !slices.Contains(first, want) {
+			t.Fatalf("status should log %q exactly, got:\n%s", want, strings.Join(first, "\n"))
+		}
+	}
 
 	log, logs = logger()
 	if err := Run([]string{"info", "fix"}, fake, log); err != nil {
@@ -1030,6 +1039,342 @@ func TestInfoReportsFailedFetchAndStoppedWorkshop(t *testing.T) {
 	}
 	if slices.ContainsFunc(logs(), func(l string) bool { return strings.HasPrefix(l, "  HEAD:") }) {
 		t.Fatalf("a stopped workshop should have no HEAD line, got:\n%s", strings.Join(logs(), "\n"))
+	}
+}
+
+func TestFormatStatusEscrow(t *testing.T) {
+	base := strings.Repeat("a", 40)
+	tip := "e4f5a6b" + strings.Repeat("0", 33)
+	report := func(esc *sandbox.EscrowReport, escErr string) sandbox.StatusReport {
+		return sandbox.StatusReport{
+			Name:        "fix",
+			Base:        base,
+			Workshop:    "Ready",
+			Escrow:      esc,
+			EscrowError: escErr,
+			Git: &sandbox.GitStatus{
+				HeadBranch: "sandbox/fix",
+				HeadCommit: base,
+				Branches:   []sandbox.BranchStatus{{Name: "sandbox/fix", Tip: base, ContainsBase: true}},
+			},
+		}
+	}
+	escrow := func(branches ...sandbox.EscrowBranch) *sandbox.EscrowReport {
+		return &sandbox.EscrowReport{Path: "/escrow", QuotedPath: "'/escrow'", Base: base, Branches: branches}
+	}
+	main := func(count int, integrated bool, commits ...sandbox.EscrowCommit) sandbox.EscrowBranch {
+		return sandbox.EscrowBranch{Name: "sandbox/fix", Tip: tip, Count: count, Integrated: integrated, Commits: commits}
+	}
+
+	t.Run("absent", func(t *testing.T) {
+		lines := formatStatus(report(nil, ""))
+		want := "  Escrow:       none yet; 'my-workshop changes fetch' creates it"
+		if !slices.Contains(lines, want) {
+			t.Fatalf("status should contain %q, got:\n%s", want, strings.Join(lines, "\n"))
+		}
+		if slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "  Fetched:") }) {
+			t.Fatalf("status should not contain a Fetched line, got:\n%s", strings.Join(lines, "\n"))
+		}
+	})
+
+	t.Run("unreadable", func(t *testing.T) {
+		lines := formatStatus(report(escrow(), "boom"))
+		want := "  Fetched:      unavailable: boom"
+		if !slices.Contains(lines, want) {
+			t.Fatalf("status should contain %q, got:\n%s", want, strings.Join(lines, "\n"))
+		}
+	})
+
+	t.Run("branch and commits", func(t *testing.T) {
+		esc := escrow(main(2, false,
+			sandbox.EscrowCommit{SHA: tip, Subject: "Fix login redirect", Flags: " [author: Agent <a@x>]", Signature: "N"},
+			sandbox.EscrowCommit{SHA: strings.Repeat("b", 40), Subject: "Second", Signature: "N"},
+		))
+		lines := formatStatus(report(esc, ""))
+		for _, want := range []string{
+			"    sandbox/fix (e4f5a6b): 2 commits since the base, not integrated",
+			"      e4f5a6b Fix login redirect [author: Agent <a@x>] [unsigned]",
+			"      unsigned: 'my-workshop changes pull --re-sign' signs these commits as they land",
+		} {
+			if !slices.Contains(lines, want) {
+				t.Fatalf("status should contain %q, got:\n%s", want, strings.Join(lines, "\n"))
+			}
+		}
+	})
+
+	t.Run("signed", func(t *testing.T) {
+		esc := escrow(main(1, false,
+			sandbox.EscrowCommit{SHA: tip, Subject: "Fix", Signature: "G", Signer: "Test User <test@example.com>"},
+		))
+		lines := formatStatus(report(esc, ""))
+		want := "      e4f5a6b Fix [signed: Test User <test@example.com>]"
+		if !slices.Contains(lines, want) {
+			t.Fatalf("status should contain %q, got:\n%s", want, strings.Join(lines, "\n"))
+		}
+		if slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "      unsigned:") }) {
+			t.Fatalf("status should not suggest re-signing a signed commit, got:\n%s", strings.Join(lines, "\n"))
+		}
+	})
+
+	t.Run("capped", func(t *testing.T) {
+		commits := make([]sandbox.EscrowCommit, 20)
+		for i := range commits {
+			commits[i] = sandbox.EscrowCommit{SHA: tip, Subject: "c", Signature: "N"}
+		}
+		lines := formatStatus(report(escrow(main(21, false, commits...)), ""))
+		if !slices.Contains(lines, "      … and 1 more") {
+			t.Fatalf("status should cap the commits, got:\n%s", strings.Join(lines, "\n"))
+		}
+	})
+
+	t.Run("integrated", func(t *testing.T) {
+		lines := formatStatus(report(escrow(main(1, true,
+			sandbox.EscrowCommit{SHA: tip, Subject: "Fix", Signature: "N"},
+		)), ""))
+		if !slices.ContainsFunc(lines, func(l string) bool {
+			return strings.HasPrefix(l, "    sandbox/fix (") && strings.HasSuffix(l, ", integrated")
+		}) {
+			t.Fatalf("status should mark the branch integrated, got:\n%s", strings.Join(lines, "\n"))
+		}
+		if slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "review the fetched commits") }) {
+			t.Fatalf("an integrated branch should have no review step, got:\n%s", strings.Join(lines, "\n"))
+		}
+	})
+
+	t.Run("no longer in sandbox", func(t *testing.T) {
+		esc := escrow(sandbox.EscrowBranch{
+			Name: "spike", Tip: tip, Count: 1,
+			Commits: []sandbox.EscrowCommit{{SHA: tip, Subject: "Try", Signature: "G"}},
+		})
+		lines := formatStatus(report(esc, ""))
+		if !slices.ContainsFunc(lines, func(l string) bool {
+			return strings.HasPrefix(l, "    spike (") && strings.HasSuffix(l, ", no longer in the sandbox")
+		}) {
+			t.Fatalf("status should mark the missing branch, got:\n%s", strings.Join(lines, "\n"))
+		}
+	})
+}
+
+func TestSignatureFlag(t *testing.T) {
+	tests := []struct{ code, signer, want string }{
+		{"G", "Test User <test@example.com>", "[signed: Test User <test@example.com>]"},
+		{"G", "", "[signed]"},
+		{"U", "u", "[signed, unknown validity: u]"},
+		{"X", "x", "[signed, signature expired: x]"},
+		{"Y", "y", "[signed, key expired: y]"},
+		{"R", "r", "[signed, key revoked: r]"},
+		{"B", "b", "[bad signature]"},
+		{"E", "e", "[signature not checked: key or tool missing]"},
+		{"N", "n", "[unsigned]"},
+		{"Z", "z", "[signature status Z]"},
+	}
+	for _, tc := range tests {
+		if got := signatureFlag(tc.code, tc.signer); got != tc.want {
+			t.Errorf("signatureFlag(%q, %q) = %q, want %q", tc.code, tc.signer, got, tc.want)
+		}
+	}
+}
+
+func TestNextSteps(t *testing.T) {
+	const fetchStep = "my-workshop changes fetch  (the sandbox has commits that are not in the escrow)"
+	base := strings.Repeat("a", 40)
+	tip := strings.Repeat("b", 40)
+	report := func(git *sandbox.GitStatus, esc *sandbox.EscrowReport) sandbox.StatusReport {
+		return sandbox.StatusReport{Name: "fix", Base: base, Git: git, Escrow: esc}
+	}
+	mainPending := func(hostBranch string) sandbox.StatusReport {
+		return sandbox.StatusReport{
+			Name:       "fix",
+			Base:       base,
+			HostBranch: hostBranch,
+			Escrow: &sandbox.EscrowReport{
+				QuotedPath: "'ESC'",
+				Branches:   []sandbox.EscrowBranch{{Name: "sandbox/fix", Tip: tip, Count: 1}},
+			},
+		}
+	}
+
+	t.Run("fetch when a branch with the base has commits", func(t *testing.T) {
+		steps := nextSteps(report(&sandbox.GitStatus{
+			Branches: []sandbox.BranchStatus{{Name: "sandbox/fix", ContainsBase: true, Unfetched: 1}},
+		}, nil))
+		if len(steps) != 1 || steps[0] != fetchStep {
+			t.Fatalf("nextSteps = %q, want [%q]", steps, fetchStep)
+		}
+	})
+
+	t.Run("no fetch without a branch containing the base", func(t *testing.T) {
+		steps := nextSteps(report(&sandbox.GitStatus{
+			Branches: []sandbox.BranchStatus{{Name: "sandbox/fix", ContainsBase: false, Unfetched: 1}},
+		}, nil))
+		if len(steps) != 0 {
+			t.Fatalf("nextSteps = %q, want none", steps)
+		}
+	})
+
+	t.Run("main pending with host branch", func(t *testing.T) {
+		want := []string{
+			"git -C 'ESC' log -p @{upstream}..  (review the fetched commits)",
+			"my-workshop changes pull  (integrate the fetched commits into fix-login)",
+		}
+		if got := nextSteps(mainPending("fix-login")); !reflect.DeepEqual(got, want) {
+			t.Fatalf("nextSteps = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("main pending untied", func(t *testing.T) {
+		want := []string{
+			"git -C 'ESC' log -p @{upstream}..  (review the fetched commits)",
+			"git fetch 'ESC' sandbox/fix && git merge FETCH_HEAD  (integrate by hand; the sandbox is not tied to a branch)",
+		}
+		if got := nextSteps(mainPending("")); !reflect.DeepEqual(got, want) {
+			t.Fatalf("nextSteps = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("other branch pending", func(t *testing.T) {
+		r := sandbox.StatusReport{Name: "fix", Base: base, Escrow: &sandbox.EscrowReport{
+			QuotedPath: "'ESC'",
+			Branches: []sandbox.EscrowBranch{
+				{Name: "sandbox/fix", Tip: base, Count: 0},
+				{Name: "spike", Tip: tip, Count: 1},
+			},
+		}}
+		want := []string{"git fetch 'ESC' spike:spike  (bring in branch spike)"}
+		if got := nextSteps(r); !reflect.DeepEqual(got, want) {
+			t.Fatalf("nextSteps = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("nothing pending", func(t *testing.T) {
+		r := sandbox.StatusReport{
+			Name: "fix", Base: base, Workshop: "Ready",
+			Git: &sandbox.GitStatus{Branches: []sandbox.BranchStatus{
+				{Name: "sandbox/fix", ContainsBase: true, Unfetched: 0},
+			}},
+			Escrow: &sandbox.EscrowReport{
+				QuotedPath: "'ESC'",
+				Branches:   []sandbox.EscrowBranch{{Name: "sandbox/fix", Tip: tip, Count: 1, Integrated: true}},
+			},
+		}
+		if got := nextSteps(r); len(got) != 0 {
+			t.Fatalf("nextSteps = %q, want none", got)
+		}
+		if lines := formatStatus(r); slices.Contains(lines, "  Next:") {
+			t.Fatalf("status should not print a Next block, got:\n%s", strings.Join(lines, "\n"))
+		}
+	})
+}
+
+func TestFormatStatusBranchWording(t *testing.T) {
+	base := strings.Repeat("a", 40)
+	tip := strings.Repeat("b", 40)
+	r := sandbox.StatusReport{
+		Name: "fix", Base: base, Workshop: "Ready",
+		Git: &sandbox.GitStatus{Branches: []sandbox.BranchStatus{
+			{Name: "sandbox/fix", Tip: tip, ContainsBase: true, Unfetched: 1},
+		}},
+	}
+	lines := formatStatus(r)
+	if !slices.ContainsFunc(lines, func(l string) bool {
+		return strings.HasPrefix(l, "    sandbox/fix") && strings.HasSuffix(l, "1 commit not fetched")
+	}) {
+		t.Fatalf("status should say 1 commit not fetched, got:\n%s", strings.Join(lines, "\n"))
+	}
+	r.Escrow = &sandbox.EscrowReport{
+		Path: "/escrow", QuotedPath: "'/escrow'",
+		Branches: []sandbox.EscrowBranch{{Name: "sandbox/fix", Tip: base, Count: 0}},
+	}
+	lines = formatStatus(r)
+	if !slices.ContainsFunc(lines, func(l string) bool {
+		return strings.HasPrefix(l, "    sandbox/fix") && strings.HasSuffix(l, "1 commit since the last fetch")
+	}) {
+		t.Fatalf("status should say 1 commit since the last fetch, got:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func TestInfoAfterFetch(t *testing.T) {
+	newSandboxRepo(t, "workshop.yaml")
+	gitenv.CommitFile(t, ".", "README.md", "hi\n") // the base needs a parent for the incremental bundle
+	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev.box.wp"))
+
+	log, _ := logger()
+	if err := Run([]string{"sandbox", "create", "fix", "--from", "HEAD"}, fake, log); err != nil {
+		t.Fatalf("sandbox create: %v", err)
+	}
+	p, err := sandbox.OpenProject(".")
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	tree := p.TreeDir("fix")
+	commit := func(msg string) {
+		gitenv.RunGit(t, tree, "-c", "user.name=Dev", "-c", "user.email=dev@example.com",
+			"commit", "--allow-empty", "-m", msg)
+	}
+	commit("a")
+
+	log, _ = logger()
+	if err := Run([]string{"changes", "fetch", "fix"}, fake, log); err != nil {
+		t.Fatalf("changes fetch: %v", err)
+	}
+	commit("b")
+
+	log, logs := logger()
+	if err := Run([]string{"info", "fix"}, fake, log); err != nil {
+		t.Fatalf("info: %v", err)
+	}
+	all := logs()
+	quoted := "'" + p.EscrowDir("fix") + "'"
+	for _, want := range []string{
+		"  Escrow:       " + p.EscrowDir("fix"),
+		"  Fetched:",
+	} {
+		if !slices.Contains(all, want) {
+			t.Fatalf("status should log %q exactly, got:\n%s", want, strings.Join(all, "\n"))
+		}
+	}
+	if !slices.ContainsFunc(all, func(l string) bool {
+		return strings.HasPrefix(l, "    sandbox/fix (") && strings.HasSuffix(l, "): 1 commit since the base, not integrated")
+	}) {
+		t.Fatalf("status should log the fetched branch, got:\n%s", strings.Join(all, "\n"))
+	}
+	if !slices.ContainsFunc(all, func(l string) bool {
+		return strings.Contains(l, " a") && strings.HasSuffix(l, "[unsigned]")
+	}) {
+		t.Fatalf("status should log the unsigned commit, got:\n%s", strings.Join(all, "\n"))
+	}
+	if !slices.ContainsFunc(all, func(l string) bool {
+		return strings.HasPrefix(l, "    sandbox/fix") && strings.HasSuffix(l, "1 commit since the last fetch")
+	}) {
+		t.Fatalf("status should log the branch row since the last fetch, got:\n%s", strings.Join(all, "\n"))
+	}
+
+	i := slices.Index(all, "  Next:")
+	if i < 0 {
+		t.Fatalf("status should log a Next block, got:\n%s", strings.Join(all, "\n"))
+	}
+	want := []string{
+		"    my-workshop changes fetch  (the sandbox has commits that are not in the escrow)",
+		"    git -C " + quoted + " log -p @{upstream}..  (review the fetched commits)",
+		"    git fetch " + quoted + " sandbox/fix && git merge FETCH_HEAD  (integrate by hand; the sandbox is not tied to a branch)",
+	}
+	if got := all[i+1:]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Next block = %q, want %q", got, want)
+	}
+
+	fake.Project(tree).State = "Stopped"
+	log, logs = logger()
+	if err := Run([]string{"info", "fix"}, fake, log); err != nil {
+		t.Fatalf("info with a stopped workshop: %v", err)
+	}
+	all = logs()
+	if !slices.ContainsFunc(all, func(l string) bool {
+		return strings.HasPrefix(l, "    sandbox/fix (") && strings.HasSuffix(l, "): 1 commit since the base, not integrated")
+	}) {
+		t.Fatalf("a stopped workshop should keep the fetched branch, got:\n%s", strings.Join(all, "\n"))
+	}
+	if slices.Contains(all, "    my-workshop changes fetch  (the sandbox has commits that are not in the escrow)") {
+		t.Fatalf("a stopped workshop should not suggest fetching, got:\n%s", strings.Join(all, "\n"))
 	}
 }
 

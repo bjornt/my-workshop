@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/bjornt/my-workshop/internal/workshop"
@@ -24,6 +26,100 @@ func (p *Project) EscrowDir(name string) string {
 // shellQuote single-quotes s for a POSIX shell, escaping embedded quotes.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// escrowLogFormat is the git log format escrowReport parses; \x1f
+// separates the fields and %s is single-line.
+const escrowLogFormat = "%H%x1f%P%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%G?%x1f%GS%x1f%s"
+
+// escrowReport reads the sandbox's escrow on the host. It returns nil, ""
+// when the escrow does not exist yet. On a read failure it returns the
+// report with no branches and the sanitized error. It never writes.
+func (p *Project) escrowReport(name string, st State) (*EscrowReport, string) {
+	esc := p.EscrowDir(name)
+	_, statErr := os.Lstat(filepath.Join(esc, ".git"))
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			return nil, ""
+		}
+		return &EscrowReport{Path: esc, QuotedPath: shellQuote(esc)}, sanitize(statErr.Error())
+	}
+	r := &EscrowReport{Path: esc, QuotedPath: shellQuote(esc)}
+	fail := func(err error) (*EscrowReport, string) {
+		r.Branches = nil
+		return r, sanitize(err.Error())
+	}
+
+	out, err := runGit(esc, "rev-parse", "--verify", "--quiet", escrowBaseRef+"^{commit}")
+	if err != nil {
+		r.Base = st.Base
+	} else {
+		r.Base = strings.TrimSpace(out)
+	}
+
+	out, err = runGit(esc, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/")
+	if err != nil {
+		return fail(err)
+	}
+	heads, err := parseHeads(out)
+	if err != nil {
+		return fail(err)
+	}
+	main := "sandbox/" + name
+	sort.SliceStable(heads, func(i, j int) bool {
+		return heads[i].Branch == main && heads[j].Branch != main
+	})
+
+	email := userEmail(p.Repo)
+	objects := filepath.Join(esc, ".git", "objects")
+	for _, h := range heads {
+		out, err := runGit(esc, "rev-list", "--count", r.Base+".."+h.Tip)
+		if err != nil {
+			return fail(err)
+		}
+		count, err := strconv.Atoi(strings.TrimSpace(out))
+		if err != nil {
+			return fail(err)
+		}
+		b := EscrowBranch{Name: sanitize(h.Branch), Tip: h.Tip, Count: count}
+		if count > 0 {
+			b.Integrated = p.integrated(name, st, h.Tip)
+			out, err := runGitWithObjects(p.Repo, objects,
+				"-c", "log.showSignature=false", "log", "--no-color",
+				"-n", strconv.Itoa(maxEscrowCommits),
+				"--format="+escrowLogFormat, r.Base+".."+h.Tip)
+			if err != nil {
+				return fail(err)
+			}
+			for _, line := range strings.Split(out, "\n") {
+				if line == "" {
+					continue
+				}
+				f := strings.Split(line, "\x1f")
+				if len(f) != 9 {
+					continue
+				}
+				c := commitInfo{
+					SHA:            f[0],
+					Parents:        len(strings.Fields(f[1])),
+					AuthorName:     f[2],
+					AuthorEmail:    f[3],
+					CommitterName:  f[4],
+					CommitterEmail: f[5],
+					Subject:        f[8],
+				}
+				b.Commits = append(b.Commits, EscrowCommit{
+					SHA:       f[0],
+					Subject:   sanitize(f[8]),
+					Flags:     sanitize(commitFlags(c, email)),
+					Signature: f[6],
+					Signer:    sanitize(f[7]),
+				})
+			}
+		}
+		r.Branches = append(r.Branches, b)
+	}
+	return r, ""
 }
 
 // ensureEscrow returns the sandbox's escrow, creating it from the host
