@@ -2,8 +2,9 @@ package cli
 
 import (
 	"errors"
-	"flag"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -22,321 +23,27 @@ func logger() (yamlconfig.Logger, func() []string) {
 		func() []string { return logs }
 }
 
-func TestParseArgsMapsBaseAndPositional(t *testing.T) {
-	args, err := ParseArgs([]string{"--base", "custom:img", "target.yaml"})
-	if err != nil {
-		t.Fatalf("ParseArgs: %v", err)
-	}
-	if args.Base != "custom:img" {
-		t.Errorf("Base = %q, want %q", args.Base, "custom:img")
-	}
-	if args.YAML != "target.yaml" {
-		t.Errorf("YAML = %q, want %q", args.YAML, "target.yaml")
-	}
-}
-
-func TestParseArgsRevertIsABoolSwitch(t *testing.T) {
-	args, err := ParseArgs([]string{"--revert", "target.yaml"})
-	if err != nil {
-		t.Fatalf("ParseArgs: %v", err)
-	}
-	if !args.Revert {
-		t.Errorf("Revert = false, want true")
-	}
-	if args.YAML != "target.yaml" {
-		t.Errorf("YAML = %q, want %q", args.YAML, "target.yaml")
-	}
-}
-
-func TestParseArgsRevertAfterPositional(t *testing.T) {
-	args, err := ParseArgs([]string{"target.yaml", "--revert"})
-	if err != nil {
-		t.Fatalf("ParseArgs: %v", err)
-	}
-	if !args.Revert {
-		t.Errorf("Revert = false, want true when flag follows positional")
-	}
-	if args.YAML != "target.yaml" {
-		t.Errorf("YAML = %q, want %q", args.YAML, "target.yaml")
-	}
-}
-
-func TestMainNoAdditionsIsNoopOnProvision(t *testing.T) {
-	repo := gitenv.NewRepo(t)
-	log, logs := logger()
-	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev-box"))
-
-	if err := Run([]string{"workshop.yaml"}, fake, log); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if _, err := os.Stat("workshop.yaml"); err != nil {
-		t.Fatalf("workshop.yaml should exist: %v", err)
-	}
-
-	exclude := gitenv.ExcludeLines(repo)
-	if !slices.Contains(exclude, "/workshop.yaml") {
-		t.Errorf("exclude lines should contain /workshop.yaml, got %v", exclude)
-	}
-
-	ops := fake.Ops()
-	if len(ops) < 2 || ops[0] != "launch" || ops[1] != "info" {
-		t.Errorf("ops[:2] = %v, want [launch info]", ops)
-	}
-	if len(fake.Copies) != 0 {
-		t.Errorf("Copies = %v, want empty", fake.Copies)
-	}
-	if len(fake.Connections) != 0 {
-		t.Errorf("Connections = %v, want empty", fake.Connections)
-	}
-
-	out := strings.Join(logs(), "\n")
-	if !strings.Contains(out, "No additions config found") {
-		t.Errorf("log should contain 'No additions config found', got:\n%s", out)
-	}
-	if !strings.Contains(out, "ssh workshop@") {
-		t.Errorf("log should contain 'ssh workshop@', got:\n%s", out)
-	}
-}
-
-func TestMainFallsBackToIPWhenNoHostname(t *testing.T) {
-	gitenv.NewRepo(t)
-	log, logs := logger()
-
-	if err := Run([]string{"workshop.yaml"}, fakeworkshop.New(), log); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	out := strings.Join(logs(), "\n")
-	if !strings.Contains(out, "ssh workshop@10.0.0.5") {
-		t.Errorf("log should contain 'ssh workshop@10.0.0.5', got:\n%s", out)
-	}
-}
-
-func TestMainRevertDoesNotProvision(t *testing.T) {
-	repo := gitenv.NewRepo(t)
-	setupLog, _ := logger()
-	setupFake := fakeworkshop.New(fakeworkshop.WithHostname("dev-box"))
-	if err := Run([]string{"workshop.yaml"}, setupFake, setupLog); err != nil {
-		t.Fatalf("setup Run: %v", err)
-	}
-	if !slices.Contains(gitenv.ExcludeLines(repo), "/workshop.yaml") {
-		t.Fatalf("setup run should hide workshop.yaml")
-	}
-
-	log, logs := logger()
-	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev-box"))
-	if err := Run([]string{"workshop.yaml", "--revert"}, fake, log); err != nil {
-		t.Fatalf("revert Run: %v", err)
-	}
-
-	if len(fake.Calls) != 0 {
-		t.Errorf("fake.Calls = %v, want empty (backend untouched)", fake.Calls)
-	}
-
-	out := strings.Join(logs(), "\n")
-	if strings.Contains(out, "ssh workshop@") {
-		t.Errorf("revert should not print ssh hint, got:\n%s", out)
-	}
-	if slices.Contains(gitenv.ExcludeLines(repo), "/workshop.yaml") {
-		t.Errorf("workshop.yaml should be unhidden after revert")
-	}
-}
-
-func TestMainRevertUnhidesAdditionsFileToo(t *testing.T) {
-	repo := gitenv.NewRepo(t)
-	if err := os.WriteFile("workshop.my.yaml", []byte("base: x\n"), 0o644); err != nil {
-		t.Fatalf("write additions: %v", err)
-	}
-
-	setupLog, _ := logger()
-	setupFake := fakeworkshop.New(fakeworkshop.WithHostname("dev-box"))
-	if err := Run([]string{"workshop.yaml"}, setupFake, setupLog); err != nil {
-		t.Fatalf("setup Run: %v", err)
-	}
-	exclude := gitenv.ExcludeLines(repo)
-	if !slices.Contains(exclude, "/workshop.yaml") || !slices.Contains(exclude, "/workshop.my.yaml") {
-		t.Fatalf("setup should hide both YAML files, got %v", exclude)
-	}
-
-	log, _ := logger()
-	if err := Run([]string{"workshop.yaml", "--revert"}, fakeworkshop.New(), log); err != nil {
-		t.Fatalf("revert Run: %v", err)
-	}
-
-	exclude = gitenv.ExcludeLines(repo)
-	if slices.Contains(exclude, "/workshop.yaml") {
-		t.Errorf("workshop.yaml should be unhidden after revert")
-	}
-	if slices.Contains(exclude, "/workshop.my.yaml") {
-		t.Errorf("workshop.my.yaml should be unhidden after revert")
-	}
-}
-
-func TestMainHonoursExplicitPath(t *testing.T) {
-	gitenv.NewRepo(t)
-	log, _ := logger()
-
-	if err := Run([]string{"custom.yaml"}, fakeworkshop.New(fakeworkshop.WithHostname("dev-box")), log); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if _, err := os.Stat("custom.yaml"); err != nil {
-		t.Errorf("custom.yaml should exist: %v", err)
-	}
-	if _, err := os.Stat("workshop.yaml"); !os.IsNotExist(err) {
-		t.Errorf("workshop.yaml should not exist")
-	}
-}
-
-func TestMainWithLocalAdditionsUsesCustomConfig(t *testing.T) {
-	repo := gitenv.NewRepo(t)
-	additions := "base: alpine@3.20\n" +
-		"sdks:\n" +
-		"  - name: custom-sdk\n" +
-		"    plugs:\n" +
-		"      my-plug:\n" +
-		"        interface: tunnel\n" +
-		"        endpoint: localhost:9000\n" +
-		"\n" +
-		"provision:\n" +
-		"  copy:\n" +
-		"    - source: ~/mydata\n" +
-		"      target: omp:omp-home\n" +
-		"  connect:\n" +
-		"    - plug: omp:pi-auth-gateway\n" +
-		"      slot: system:pi-auth-gateway\n"
-	if err := os.WriteFile("workshop.my.yaml", []byte(additions), 0o644); err != nil {
-		t.Fatalf("write additions: %v", err)
-	}
-
-	fake := fakeworkshop.New(fakeworkshop.WithHostname("dev-box"))
-	log, logs := logger()
-
-	if err := Run([]string{"workshop.yaml"}, fake, log); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	out := strings.Join(logs(), "\n")
-	if !strings.Contains(out, "Using additions config") {
-		t.Errorf("log should contain 'Using additions config', got:\n%s", out)
-	}
-	if !strings.Contains(out, "workshop.my.yaml") {
-		t.Errorf("log should contain 'workshop.my.yaml', got:\n%s", out)
-	}
-
-	exclude := gitenv.ExcludeLines(repo)
-	if !slices.Contains(exclude, "/workshop.yaml") {
-		t.Errorf("workshop.yaml should be excluded, got %v", exclude)
-	}
-	if !slices.Contains(exclude, "/workshop.my.yaml") {
-		t.Errorf("workshop.my.yaml should be excluded, got %v", exclude)
-	}
-
-	text, err := os.ReadFile("workshop.yaml")
-	if err != nil {
-		t.Fatalf("read workshop.yaml: %v", err)
-	}
-	yaml := string(text)
-	if !strings.Contains(yaml, "custom-sdk") {
-		t.Errorf("workshop.yaml should contain custom-sdk, got:\n%s", yaml)
-	}
-	if !strings.Contains(yaml, "base: alpine@3.20") {
-		t.Errorf("workshop.yaml should contain alpine base, got:\n%s", yaml)
-	}
-
-	// Mirror Python's os.path.expanduser for the source path.
-	wantSource := filepath.Join(os.Getenv("HOME"), "mydata")
-	wantCopies := [][2]string{{wantSource, "/home/workshop/.omp"}}
-	if !reflect.DeepEqual(fake.Copies, wantCopies) {
-		t.Errorf("Copies = %v, want %v", fake.Copies, wantCopies)
-	}
-
-	wantConnections := [][2]string{{"dev/omp:pi-auth-gateway", "dev/system:pi-auth-gateway"}}
-	if !reflect.DeepEqual(fake.Connections, wantConnections) {
-		t.Errorf("Connections = %v, want %v", fake.Connections, wantConnections)
-	}
-}
-
-func TestParseArgsHelp(t *testing.T) {
-	_, err := ParseArgs([]string{"--help"})
-	if !errors.Is(err, flag.ErrHelp) {
-		t.Fatalf("expected flag.ErrHelp, got %v", err)
-	}
-}
-
-func TestParseArgsUnknownFlag(t *testing.T) {
-	_, err := ParseArgs([]string{"--unknown-flag"})
-	if err == nil {
-		t.Fatal("expected error for unknown flag")
-	}
-	if !strings.Contains(err.Error(), "usage:") {
-		t.Errorf("error should contain usage, got: %s", err.Error())
-	}
-}
-
-func TestParseArgsBaseAfterPositional(t *testing.T) {
-	args, err := ParseArgs([]string{"target.yaml", "--base", "custom:img"})
-	if err != nil {
-		t.Fatalf("ParseArgs: %v", err)
-	}
-	if args.Base != "custom:img" {
-		t.Errorf("Base = %q, want custom:img", args.Base)
-	}
-	if args.YAML != "target.yaml" {
-		t.Errorf("YAML = %q, want target.yaml", args.YAML)
-	}
-}
-
-func TestRunFindYAMLMultipleCandidates(t *testing.T) {
-	gitenv.NewTmp(t)
-	if err := os.MkdirAll(".workshop", 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(".workshop", "one.yaml"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(".workshop", "two.yml"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	log, _ := logger()
-	err := Run([]string{}, fakeworkshop.New(), log)
-	if err == nil {
-		t.Fatal("expected error for multiple .workshop candidates")
-	}
-}
-
-func TestRunEnsureYAMLError(t *testing.T) {
-	gitenv.NewTmp(t)
-	if err := os.Mkdir("workshop.yaml", 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	log, _ := logger()
-	err := Run([]string{}, fakeworkshop.New(), log)
-	if err == nil {
-		t.Fatal("expected error when workshop.yaml is a directory")
-	}
-}
-
+// TestRunNilBackendUsesRealWorkshopAndReturnsError proves the nil-backend
+// seam: Run builds the real workshop backend, and a launch without the
+// workshop binary on PATH fails instead of panicking.
 func TestRunNilBackendUsesRealWorkshopAndReturnsError(t *testing.T) {
-	gitenv.NewTmp(t)
-	t.Setenv("PATH", "")
+	repo := newSandboxRepo(t, "workshop.yaml")
+	gitenv.CommitFile(t, repo, "README.md", "hi\n")
+	gitenv.RunGit(t, repo, "checkout", "-b", "fix-login")
 
-	log, _ := logger()
-	err := Run([]string{"workshop.yaml"}, nil, log)
-	if err == nil {
-		t.Fatal("expected error when real workshop binary is unavailable")
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("look up git: %v", err)
 	}
-}
+	onlyGit := t.TempDir()
+	if err := os.Symlink(gitBin, filepath.Join(onlyGit, "git")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", onlyGit)
 
-func TestRunReturnsParseArgsError(t *testing.T) {
-	gitenv.NewTmp(t)
 	log, _ := logger()
-	err := Run([]string{"--not-a-flag"}, fakeworkshop.New(), log)
-	if err == nil {
-		t.Fatal("expected error from invalid flag")
+	if err := Run([]string{"launch"}, nil, log); err == nil {
+		t.Fatal("expected an error when the real workshop backend is unavailable")
 	}
 }
 
@@ -353,45 +60,67 @@ func newSandboxRepo(t *testing.T, defPath string) string {
 	return repo
 }
 
-func TestBareRunWarnsAboutDeprecation(t *testing.T) {
-	t.Run("normal run", func(t *testing.T) {
-		newSandboxRepo(t, "workshop.yaml")
+// TestBareInvocationPrintsHelp pins the removed bare flow: without a
+// subcommand, or with -h/--help/help, my-workshop prints the top-level help
+// and touches nothing.
+func TestBareInvocationPrintsHelp(t *testing.T) {
+	newSandboxRepo(t, "workshop.yaml")
+	for _, argv := range [][]string{{}, {"-h"}, {"--help"}, {"help"}} {
+		fake := fakeworkshop.New(fakeworkshop.WithHostname("dev-box"))
 		log, logs := logger()
-		if err := Run([]string{"workshop.yaml"}, fakeworkshop.New(fakeworkshop.WithHostname("dev-box")), log); err != nil {
-			t.Fatalf("Run: %v", err)
+		var out string
+		out = captureStdout(t, func() {
+			if err := Run(argv, fake, log); err != nil {
+				t.Fatalf("Run %v: %v", argv, err)
+			}
+		})
+		if !strings.Contains(out, "usage: my-workshop <command> [options]") {
+			t.Errorf("help should start with the usage line, got:\n%s", out)
 		}
-		if !slices.ContainsFunc(logs(), func(l string) bool {
-			return strings.Contains(l, "deprecated; use 'my-workshop launch' to work in an isolated sandbox instead.")
-		}) {
-			t.Fatalf("logs should contain the deprecation warning, got %v", logs())
+		if !strings.Contains(out, "  launch     Create or re-enter the current branch's sandbox") {
+			t.Errorf("help should list launch, got:\n%s", out)
 		}
-	})
-
-	t.Run("revert run", func(t *testing.T) {
-		newSandboxRepo(t, "workshop.yaml")
-		log, logs := logger()
-		if err := Run([]string{"workshop.yaml", "--revert"}, fakeworkshop.New(), log); err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		if !slices.ContainsFunc(logs(), func(l string) bool {
-			return strings.Contains(l, "deprecated; use 'my-workshop launch' to work in an isolated sandbox instead.")
-		}) {
-			t.Fatalf("logs should contain the deprecation warning, got %v", logs())
-		}
-	})
-
-	t.Run("help prints no warning", func(t *testing.T) {
-		newSandboxRepo(t, "workshop.yaml")
-		log, logs := logger()
-		if err := Run([]string{"--help"}, fakeworkshop.New(), log); err != nil {
-			t.Fatalf("Run --help: %v", err)
-		}
-		for _, l := range logs() {
-			if strings.Contains(l, "deprecated") {
-				t.Fatalf("--help should not warn, got %v", logs())
+		for _, banned := range []string{"deprecated", "--revert", "[PATH]"} {
+			if strings.Contains(out, banned) {
+				t.Errorf("help should not mention %q, got:\n%s", banned, out)
 			}
 		}
-	})
+		if calls := fake.Calls; len(calls) != 0 {
+			t.Errorf("help must not touch the backend, got %v", calls)
+		}
+		if len(logs()) != 0 {
+			t.Errorf("help must not log, got %v", logs())
+		}
+	}
+}
+
+// TestUnknownCommandErrorsWithoutProvisioning pins that a bare PATH or flag
+// no longer runs the in-place flow: unknown first arguments fail with the
+// usage instead of provisioning.
+func TestUnknownCommandErrorsWithoutProvisioning(t *testing.T) {
+	for _, argv := range [][]string{{"workshop.yaml"}, {"--revert"}, {"--base", "ubuntu@24.04"}} {
+		t.Run(argv[0], func(t *testing.T) {
+			newSandboxRepo(t, "workshop.yaml")
+			fake := fakeworkshop.New(fakeworkshop.WithHostname("dev-box"))
+			log, logs := logger()
+			err := Run(argv, fake, log)
+			if err == nil {
+				t.Fatalf("Run %v should fail: the bare flow is gone", argv)
+			}
+			if !strings.Contains(err.Error(), fmt.Sprintf("unknown command %q", argv[0])) {
+				t.Errorf("error should name the unknown command, got: %v", err)
+			}
+			if !strings.Contains(err.Error(), "usage: my-workshop <command> [options]") {
+				t.Errorf("error should carry the usage, got: %v", err)
+			}
+			if calls := fake.Calls; len(calls) != 0 {
+				t.Errorf("unknown command must not touch the backend, got %v", calls)
+			}
+			if len(logs()) != 0 {
+				t.Errorf("unknown command must not log, got %v", logs())
+			}
+		})
+	}
 }
 
 func TestChangesDispatch(t *testing.T) {

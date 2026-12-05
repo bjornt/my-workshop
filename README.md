@@ -2,7 +2,7 @@
 
 Add your own tools to a [Workshop](https://ubuntu.com/workshop) development
 environment, keep the configuration local, and launch it in one command — in
-an isolated sandbox, or in place.
+an isolated sandbox.
 
 `my-workshop` complements a project's Workshop setup with the SDKs, configuration
 copies, and connections you choose. It can also create a Workshop YAML for a
@@ -28,23 +28,9 @@ staged edits, unstaged edits, and untracked files such as specs and an agent's
 notes — in either direction, so nothing uncommitted needs a throwaway commit.
 See [sandboxes](docs/sandboxes.md).
 
-**Bare in-place run (deprecated).** Running `my-workshop` without a command
-still works in place and warns about its deprecation:
-
-1. Finds the Workshop YAML: an explicit path, `./workshop.yaml`, or a single
-   YAML file under `.workshop/`. If none exists, it creates `workshop.yaml`.
-2. Loads `workshop.my.yaml` beside that YAML, falling back to
-   `~/.config/my-workshop/my.yaml`. The files are not combined.
-3. Adds missing SDKs, plugs, and slots without replacing existing named entries.
-   Editing is line-oriented, not a general YAML merge.
-4. Attempts to hide the Workshop YAML and the selected additions file from Git:
-   `skip-worktree` for tracked files, local excludes for untracked files.
-5. Runs `workshop launch`, copies configured directories into SDK mounts,
-   connects configured plugs and slots, and prints connection instructions.
-
-Without an additions file, either flow still creates or keeps the Workshop
-YAML (in place, or in the sandbox's clone), attempts to hide it, and launches
-Workshop; it just adds no SDKs and performs no copies or connections.
+Without an additions file, launch still creates or keeps the Workshop YAML in
+the sandbox's clone, hides it there, and launches Workshop; it just adds no
+SDKs and performs no copies or connections.
 
 ## Requirements
 
@@ -53,10 +39,10 @@ Workshop; it just adds no SDKs and performs no copies or connections.
   [upstream setup guide](https://ubuntu.com/workshop/docs/tutorial/part-1-get-started/).
 - [Go](https://go.dev/) 1.23 or later to build or install `my-workshop`.
   The binary does not need Go at runtime.
-- `git` 2.31 or later on the host: required for sandboxes (`changes pull` uses
-  `rev-parse --path-format` and `fetch --no-write-fetch-head`, which need
-  2.31), and used for local Git hiding by the bare command. Without Git,
-  launch can still proceed, but files are not hidden.
+- `git` 2.31 or later on the host: required for sandboxes (`launch` clones
+  the repository, and `changes pull` uses `rev-parse --path-format` and
+  `fetch --no-write-fetch-head`, which need 2.31). Hiding the definition
+  inside the sandbox's clone uses Git too.
 - `tar` on the host and inside the Workshop environment if you configure
   directory copies.
 
@@ -115,19 +101,15 @@ source directories, and host-service access before using its copy/connect steps.
 ```sh
 my-workshop launch --base ubuntu@24.04  # base for a generated definition only
 my-workshop sandbox --help              # the explicit-name plumbing
-my-workshop --help                      # deprecated bare command
+my-workshop --help                      # all commands
 ```
 
-See [usage and recovery](docs/usage.md) for the bare command's path selection,
-CLI options, launch behavior, and troubleshooting, and
-[sandboxes](docs/sandboxes.md) for the sandbox lifecycle and recovery. An
-explicit YAML path selects the file this wrapper edits; it is not forwarded to
-Workshop and does not change the working directory.
+See [usage and recovery](docs/usage.md) for the runtime behavior the commands
+share — provisioning, copies, connections, and failure recovery — and
+[sandboxes](docs/sandboxes.md) for the sandbox lifecycle and recovery.
 
 ## Important limits
 
-- **The bare command is deprecated.** It still works in place, but new setups
-  should use `my-workshop launch`.
 - **Sandboxes do not start with uncommitted work.** A sandbox clones committed
   content at `--from`; uncommitted and untracked files in your checkout stay
   behind until you transfer them with `my-workshop changes push` (the whole
@@ -135,13 +117,8 @@ Workshop and does not change the working directory.
   untracked files only). Sandboxes are also not backups: `sandbox delete`
   refuses while commits are not integrated or the working tree is dirty, and a
   `--force` deletion is permanent.
-- Git hiding is best effort, not a guarantee against commits. It does not
-  unstage changes or provide a backup.
-- **`my-workshop --revert` can discard local edits.** For a tracked Workshop YAML
-  or selected additions file, it clears `skip-worktree` and checks out the file
-  from Git's index. Untracked files are kept and their local exclude entries
-  removed. It does not undo copies or connections. Read
-  [revert behavior](docs/usage.md#reverting-local-hiding) before using it.
+- Git hiding inside a sandbox clone is best effort, not a guarantee against
+  commits. It does not unstage changes or provide a backup.
 - Configured copies and connections run on every invocation, not just initial
   setup. Copies can overwrite destination files.
 - The selected additions file is trusted: its copy and connection steps execute

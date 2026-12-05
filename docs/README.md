@@ -10,7 +10,7 @@ current limitations.
 | Page | Purpose |
 | --- | --- |
 | [Sandboxes](sandboxes.md) | How to launch, enter, inspect, and remove the current branch's sandbox; how to fetch a sandbox's work into its escrow, review it there with `changes exec`, and pull it with or without fetching again; how to create, list, switch, push to, move working-tree state with, and delete sandboxes explicitly; and how to recover from their failures. |
-| [Usage and recovery](usage.md) | How to run the bare CLI, select a YAML file, understand provisioning, and manage local Git hiding. |
+| [Usage and recovery](usage.md) | The runtime behavior the commands share: provisioning, copies and connections, hostname selection, and failure recovery. |
 | [Configuration reference](configuration.md) | Additions lookup, supported syntax and fields, base selection, and additive YAML editing. |
 
 ## Developing my-workshop
@@ -26,7 +26,8 @@ Keep this small, flat set organized by purpose rather than by individual feature
 
 - Installation and first-run instructions belong in the repository README.
 - User procedures, CLI behavior, failure states, and recovery belong in
-  `usage.md` for the bare command and in `sandboxes.md` for sandboxes.
+  `sandboxes.md` for sandboxes and in `usage.md` for the runtime behavior the
+  commands share.
 - Configuration syntax, precedence, and merge rules belong in
   `configuration.md`.
 - Contributor instructions and the current code structure belong in

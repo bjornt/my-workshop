@@ -14,14 +14,11 @@ porcelain covers the loop: [`my-workshop launch`](#launch-shell) creates or
 re-enters that branch's sandbox, `my-workshop shell` enters it,
 `my-workshop info` reports on it, and `my-workshop remove` deletes it. The
 explicit-name plumbing (`sandbox …`, `changes pull`, `changes push`) stays
-underneath for cases the porcelain does not cover. Running `my-workshop` without a command
-(the bare flow) is deprecated but still works; see [usage](usage.md) for that
-flow.
+underneath for cases the porcelain does not cover.
 
 ## Requirements
 
-- [Workshop](https://ubuntu.com/workshop) installed and configured, as for
-  the bare flow.
+- [Workshop](https://ubuntu.com/workshop) installed and configured.
 - `git` 2.31 or later on the host: `sandbox` commands run in your repository
   and `create` clones it, and the `changes` transfers use
   `rev-parse --path-format` and `fetch --no-write-fetch-head`, which need
@@ -252,7 +249,7 @@ To connect, use 'workshop shell --project /home/me/…/app-fix-login' or 'ssh wo
   ref or commit your repository can resolve is accepted.
 - `--base IMAGE` sets the base image used only when a definition is
   generated. Without it, the additions file's `base` wins, then
-  `ubuntu@24.04`. An existing definition keeps its base, as in the bare flow.
+  `ubuntu@24.04`. An existing definition keeps its base.
 
 ### List, switch
 
@@ -291,7 +288,7 @@ copies the sandbox's working-tree state.
 `NAME` defaults to the [resolved sandbox](#branches-and-sandboxes) (the
 current branch's sandbox, then the active one). The first argument `changes`
 selects this command family, so a workshop YAML literally named `changes` must
-be written as `./changes` for the deprecated bare command. `my-workshop git …`
+be written as `./changes`. `my-workshop git …`
 is a removed command: `my-workshop git fetch` fails with a pointer to
 `my-workshop changes fetch`, and `my-workshop git push` with one to
 `changes push`.
@@ -1081,7 +1078,7 @@ whether the agent changed the sandbox's Workshop definition. `NAME` defaults
 to the [resolved sandbox](#branches-and-sandboxes); `my-workshop info --all`
 lists every sandbox instead (see [Info](#info)). The first argument `info` selects
 this command, so a workshop YAML literally named `info` must be written as
-`./info` for the deprecated bare command. `my-workshop status` and
+`./info`. `my-workshop status` and
 `my-workshop sandbox status` are gone — a clean cutover, no alias — and fail
 with `'my-workshop status' was replaced by 'my-workshop info'` and
 `'my-workshop sandbox status' was replaced by 'my-workshop info'`.
@@ -1272,8 +1269,9 @@ copy before any Workshop command runs, and reports that it did.
 The sandbox's Workshop definition is taken from the clone: the root
 `workshop.yaml` or a single `.workshop/*.yaml`/`*.yml` file. If the clone
 has none, `workshop.yaml` is generated. The definition is then augmented
-exactly as the bare command does, with the same additive SDK/plug/slot merge
-and base precedence.
+additively — missing SDKs, plugs, and slots are added, existing named entries
+are never replaced — with the base precedence of
+[configuration](configuration.md).
 
 - **Additions are read from the host side only**: `workshop.my.yaml` beside
   the definition's location in your repository, or

@@ -42,22 +42,24 @@ func TestHelpListsPorcelainCommands(t *testing.T) {
 		}
 	})
 	for _, want := range []string{
-		"my-workshop launch [--from REF] [--base IMAGE] [--name NAME]",
-		"my-workshop shell [NAME]",
-		"my-workshop info [NAME|--all]",
-		"my-workshop remove [NAME] [--force]",
+		"usage: my-workshop <command> [options]",
 		"  launch     Create or re-enter the current branch's sandbox",
 		"  shell      Enter the resolved sandbox",
 		"  info       Show a sandbox's workshop, Git, fetch, and definition state",
 		"  remove     Delete the resolved sandbox",
-		"Running without a command is deprecated; use 'my-workshop launch'.",
+		"  list       List this repository's Ready sandboxes",
+		"  sandbox    Manage isolated sandboxes",
+		"  changes    Move commits and working-tree state between this repository and a sandbox",
+		"Use 'my-workshop <command> --help' for command-specific options.",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("help should contain %q, got:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "status") {
-		t.Fatalf("help should no longer mention status, got:\n%s", out)
+	for _, banned := range []string{"deprecated", "--revert", "[PATH]", "status"} {
+		if strings.Contains(out, banned) {
+			t.Fatalf("help should not mention %q, got:\n%s", banned, out)
+		}
 	}
 }
 

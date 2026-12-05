@@ -45,10 +45,10 @@ sections also yield empty additions. There is no configuration parse-error
 reporting or schema validation.
 
 **No additions does not mean no side effects.** Despite the `running as noop`
-message, a normal invocation still creates a missing workshop YAML, attempts
-to hide it from Git status, launches Workshop,
+message, a launch still creates a missing workshop YAML in the sandbox's
+clone, attempts to hide it from Git status there, launches Workshop,
 and obtains connection information. It adds no SDKs and performs no configured
-copies or connections. See [usage](usage.md) for Git hiding, revert, and failure
+copies or connections. See [usage](usage.md) for provisioning and failure
 behavior.
 
 ## Base image precedence

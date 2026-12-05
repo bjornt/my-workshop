@@ -4,8 +4,9 @@ Guidance for AI coding agents working in this repository.
 
 ## Project
 
-`my-workshop` bootstraps, git-ignores, and launches a `workshop` development
-environment. See `README.md` for user-facing purpose and usage. The logic lives
+`my-workshop` launches a `workshop` development environment in an isolated
+sandbox cloned from the current repository. See `README.md` for user-facing
+purpose and usage. The logic lives
 in unexported packages under `internal/`; `cmd/my-workshop/main.go` is a thin
 entrypoint shim that delegates to `internal/cli.Run`.
 
@@ -35,18 +36,18 @@ or git side effects back into the pure logic.
 |---|---|
 |`internal/yamlconfig`|Pure line-editing of the workshop YAML. No I/O beyond reading/writing the target file; no subprocess.|
 |`internal/additions`|Load/parse the external additions config (`workshop.my.yaml` next to the workshop YAML, or `~/.config/my-workshop/my.yaml`). Pure parsing; file I/O only in `LoadAdditions`. Returns the empty/noop `Config` when no file is found.|
-|`internal/worktree`|Hide/reveal the YAML from git. Shells out to the real `git` binary; degrades to a no-op when git is absent or the path is outside a repo.|
+|`internal/worktree`|Hide a sandbox clone's definition and `.workshop.lock` from Git (`HideIn`: skip-worktree for tracked files, anchored `info/exclude` lines for untracked ones). Shells out to the real `git` binary and reports errors.|
 |`internal/workshop`|The `Workshop` interface with a `RealWorkshop` os/exec implementation; `Provision(ws, spec)`/`Hostname(ws)` orchestrate against any `Workshop`-shaped value. `ParseHostname`, `ParseWorkshopName`, `ParseMountTarget`, and `ParseListStatus` are pure.|
 |`internal/sandbox`|Sandbox registry (XDG data layout, per-sandbox state, active pointer, trusted definition copies), host-side Git for resolving and cloning, create/list/switch/delete orchestration, the verified bundle fetch, the escrow (`escrow.go`), a host-owned per-sandbox repository that the verified fetch lands in and integrate imports from, the push (which creates the bundle in the host repository and has Git inside the workshop receive it), the pull orchestration (`pull.go`), which composes the verified fetch with a host-side fast-forward-only integrate, the guarded `--force` reset, and the working-state step, the untracked-file transfer (`untracked.go`), which moves single-commit bundles in both directions (the host verifies sandbox files in a quarantine and writes only regular files itself), the staged/unstaged patch transport (`workingstate.go`), which is captured at fetch time, applied to the escrow, and recorded for the pull, and which enforces pulled patches with `git apply --summary`/`--numstat` and checks pushed patches inside the workshop, the delete-time not-integrated check, the status report (Git details gathered inside the workshop; escrow commits and signature status read on the host), and the `changes exec` runner and its read-only freshness fingerprint (`exec.go`). Host Git runs against a clone only before its first launch; fetch unpacks bundles in a quarantine repository, never against the clone.|
-|`internal/cli`|Flag parsing (`ParseArgs`), sandbox subcommand parsing/dispatch, `status`, the `changes fetch`, `changes pull`, `changes push`, and `changes exec` dispatch (`fetch` prints only the escrow path on stdout; `--paths` scoped transfer, `--commits-only`, `--no-fetch`, the `--untracked` tombstone; `exec` parses options only up to CMD), + `Run(argv, ws, log)`.|
+|`internal/cli`|Top-level help and subcommand dispatch (`launch`, `shell`, `info`, `remove`, `list`, `sandbox`, `changes`, plus the `git`/`status` tombstones), flag parsing for the subcommands, the `changes fetch`, `changes pull`, `changes push`, and `changes exec` dispatch (`fetch` prints only the escrow path on stdout; `--paths` scoped transfer, `--commits-only`, `--no-fetch`, the `--untracked` tombstone; `exec` parses options only up to CMD), + `Run(argv, ws, log)`. A bare invocation and `-h`/`--help`/`help` print the help; any other unknown first argument fails with the usage.|
 
 ### Seams — preserve them
 
 These injection points exist so the code is testable without mocks. Keep them
 when you extend the code:
 
-- Side-effecting functions (`EnsureYAML`, `HideInWorktree`, `Revert`, the
-  `RealWorkshop`, and `sandbox.Create`/`Delete`) take a `Logger`
+- Side-effecting functions (`EnsureYAML`, the `RealWorkshop`, and
+  `sandbox.Create`/`Delete`) take a `Logger`
   (`func(string)`) parameter instead of writing to stdout directly — tests
   pass a closure that appends to a slice to capture output. A plain
   `func(string)` literal is assignable to every package's `Logger` type, so
@@ -57,7 +58,7 @@ when you extend the code:
   with a specific status; `main` exits with its `Code`. `Provision(ws, spec)` / `Hostname(ws)` take the workshop value as an
   argument rather than constructing the real one. `Workshop.ForProject(dir)`
   returns a backend whose every `workshop` invocation carries
-  `--project DIR`; the bare flow keeps the unscoped backend. The interface
+  `--project DIR`. The interface
   also carries project-scoped `Status`, `Start`, `Remove`, and
   `ResetOwnership`, `ExecTo`, which streams a command's stdout out of the
   workshop into a writer, and `ExecFrom`, which streams a reader into a

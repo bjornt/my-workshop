@@ -32,19 +32,19 @@ go run ./cmd/my-workshop --help
 
 Tests use a fake Workshop backend and real temporary Git repositories. Workshop
 is not needed to run the suite; install Git to exercise the worktree tests.
-A real launch requires the [runtime prerequisites](../README.md#requirements).
-Do not use the normal launch command in this checkout merely to test help: it
-can edit and hide configuration, launch Workshop, and provision host data.
+A bare `go run ./cmd/my-workshop` prints only the help. Do not run `launch` in
+this checkout to test it: it can clone the repository, launch Workshop, and
+provision host data.
 
 ## Current structure
 
 | Package | Responsibility |
 | --- | --- |
 | [`cmd/my-workshop`](../cmd/my-workshop/main.go) | Thin entrypoint: supplies the logger and real backend selection, prints errors to stderr, and exits nonzero on failure, with the status carried by a `cli.ExitError` (`changes exec`) when there is one. |
-| [`internal/cli`](../internal/cli/cli.go) | Parses flags and orchestrates YAML discovery, additions loading, revert or setup, Git hiding, and provisioning for the bare command; parses and dispatches the porcelain `launch`, `shell`, `info`, and `remove` ([`launch.go`](../internal/cli/launch.go), [`shell.go`](../internal/cli/shell.go), [`info.go`](../internal/cli/info.go), [`remove.go`](../internal/cli/remove.go)), the `sandbox` subcommands ([`sandbox.go`](../internal/cli/sandbox.go)), and the `changes fetch`, `changes pull`, `changes push`, and `changes exec` commands, including fetch's path-only standard output, the working-state defaults, `--paths`, `--commits-only`, `--no-fetch`, the `--untracked` tombstone, and exec's options-only-up-to-CMD parsing ([`changes.go`](../internal/cli/changes.go)). |
+| [`internal/cli`](../internal/cli/cli.go) | Prints the top-level help and dispatches the subcommands: the porcelain `launch`, `shell`, `info`, and `remove` ([`launch.go`](../internal/cli/launch.go), [`shell.go`](../internal/cli/shell.go), [`info.go`](../internal/cli/info.go), [`remove.go`](../internal/cli/remove.go)), `list` ([`list.go`](../internal/cli/list.go)), the `sandbox` subcommands ([`sandbox.go`](../internal/cli/sandbox.go)), and the `changes fetch`, `changes pull`, `changes push`, and `changes exec` commands, including fetch's path-only standard output, the working-state defaults, `--paths`, `--commits-only`, `--no-fetch`, the `--untracked` tombstone, and exec's options-only-up-to-CMD parsing ([`changes.go`](../internal/cli/changes.go)). A bare invocation and `-h`/`--help`/`help` print the help; any other unknown first argument fails with the usage. |
 | [`internal/additions`](../internal/additions/additions.go) | Discovers, reads, and parses the optional additions file into SDK and provisioning specifications. |
-| [`internal/yamlconfig`](../internal/yamlconfig/yamlconfig.go) | Discovers the Workshop YAML and performs line-oriented rendering and additive editing. No subprocess calls. |
-| [`internal/worktree`](../internal/worktree/worktree.go) | Uses the real Git binary for tracked-file flags and local excludes, with best-effort behavior when Git is unavailable. |
+| [`internal/yamlconfig`](../internal/yamlconfig/yamlconfig.go) | Locates a repository's workshop definitions and performs line-oriented rendering and additive editing. No subprocess calls. |
+| [`internal/worktree`](../internal/worktree/worktree.go) | Hides a sandbox clone's definition and `.workshop.lock` from Git — skip-worktree for tracked files, anchored local excludes for untracked ones — by running the real Git binary against the clone, and reports errors. |
 | [`internal/workshop`](../internal/workshop/workshop.go) | Defines the external-tool interface (including the interactive `Shell` seam with inherited stdio), provisioning orchestration (`Provision`, and the launch-free `Reprovision`), info parsers, and the `os/exec` backend for Workshop and tar. |
 | [`internal/sandbox`](../internal/sandbox/) | The sandbox registry (XDG data layout, per-sandbox state, active pointer, trusted definition copies), host-side Git for resolving and cloning, the create/list/switch/delete orchestration, the verified bundle fetch (`fetch.go`), which lands in the escrow (`escrow.go`), a host-owned per-sandbox repository that integrate imports from, the push (`push.go`), which creates the bundle in the host repository and has Git inside the workshop receive it, the pull orchestration (`pull.go`), which composes that fetch with a host-side fast-forward-only integrate, the guarded `--force` reset, and the working-state step, the untracked-file transfer (`untracked.go`), which moves single-commit bundles in both directions, with the host verifying sandbox files in a quarantine and writing only regular files itself, the staged/unstaged patch transport (`workingstate.go`), which is captured at fetch time, applied to the escrow, and recorded for the pull, and which enforces pulled patches with `git apply --summary`/`--numstat` and checks pushed patches inside the workshop, the per-branch porcelain orchestration (`launch.go`, `shell.go`) with the branch↔sandbox mapping and the default-resolution order, the delete-time not-integrated check, the status report (`status.go`), which gathers Git details inside the workshop, reads escrow commits and signature status on the host, and restores a changed definition before Workshop commands, and the `changes exec` runner (`exec.go`) with its read-only freshness fingerprint. Host Git runs against a clone only before its first launch; fetching unpacks the bundle in a quarantine repository instead of touching the clone. |
 | [`internal/testsupport`](../internal/testsupport/) | Shared fake Workshop backend and real-Git/scratch-directory helpers. |
@@ -68,8 +68,7 @@ preservation limits are documented in the [configuration reference](configuratio
   `ExecFrom` streams a reader into a command's stdin), the interactive
   `Shell` (inherited stdio), plus project-scoped `Status`, `Start`, `Remove`,
   and `ResetOwnership`; `Workshop.ForProject(dir)` returns a backend whose
-  every `workshop` invocation carries `--project DIR` (the bare flow keeps
-  the unscoped backend).
+  every `workshop` invocation carries `--project DIR`.
 - Side-effecting paths accept `Logger` functions (`func(string)`). Tests capture
   their output with a closure rather than redirecting process stdout. CLI help
   is printed directly by flag parsing.

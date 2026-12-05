@@ -246,41 +246,6 @@ func AddMissing(lines *[]string, name, kind string, wanted Entries) bool {
 	return true
 }
 
-// FindYAML locates the workshop YAML file to use.
-// Preference: explicit path, then workshop.yaml, then a single file under
-// .workshop/. Multiple .workshop/ candidates are reported as an error.
-func FindYAML(explicit string) (string, error) {
-	if explicit != "" {
-		return explicit, nil
-	}
-
-	if _, err := os.Stat("workshop.yaml"); err == nil {
-		return "workshop.yaml", nil
-	}
-
-	var candidates []string
-	for _, pattern := range []string{filepath.Join(".workshop", "*.yaml"), filepath.Join(".workshop", "*.yml")} {
-		matches, err := filepath.Glob(pattern)
-		if err != nil {
-			return "", err
-		}
-		candidates = append(candidates, matches...)
-	}
-	sort.Strings(candidates)
-
-	if len(candidates) > 1 {
-		return "", fmt.Errorf(
-			"Multiple YAML files found in .workshop/: %s\nPass the path explicitly.",
-			strings.Join(candidates, ", "),
-		)
-	}
-	if len(candidates) == 1 {
-		return candidates[0], nil
-	}
-
-	return "workshop.yaml", nil
-}
-
 // FindDefinitions returns the slash-separated workshop definition paths under
 // root, relative to root: the root workshop.yaml when it exists, plus the
 // sorted .workshop/*.yaml and .workshop/*.yml matches.
