@@ -11,6 +11,25 @@ import (
 	"github.com/bjornt/my-workshop/internal/testsupport/gitenv"
 )
 
+func TestEscrowCopiesHostGitIdentity(t *testing.T) {
+	p, fake := newProject(t, true)
+	gitenv.RunGit(t, ".", "config", "user.name", "Host User")
+	gitenv.RunGit(t, ".", "config", "user.email", "host@example.com")
+	if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	base := strings.TrimSpace(gitenv.RunGit(t, ".", "rev-parse", "HEAD"))
+	esc, err := p.ensureEscrow("one", base)
+	if err != nil {
+		t.Fatalf("ensureEscrow: %v", err)
+	}
+	for key, want := range map[string]string{"user.name": "Host User", "user.email": "host@example.com"} {
+		if got := strings.TrimSpace(gitenv.RunGit(t, esc, "config", "--local", "--get", key)); got != want {
+			t.Errorf("escrow %s = %q, want %q", key, got, want)
+		}
+	}
+}
+
 // TestEscrowObtainsMovedBase covers the base refresh: after a push moves the
 // base two commits ahead, the escrow lacks the new base and its parent, and the
 // next fetch obtains it from the host repository before transferring.

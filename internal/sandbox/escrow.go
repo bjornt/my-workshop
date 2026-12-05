@@ -149,6 +149,9 @@ func (p *Project) ensureEscrow(name, base string) (string, error) {
 			os.RemoveAll(esc)
 			return "", err
 		}
+		if err := copyGitIdentity(p.Repo, esc); err != nil {
+			return "", err
+		}
 		refs, err := runGit(esc, "for-each-ref", "--format=%(refname)", "refs/heads/")
 		if err != nil {
 			return "", err

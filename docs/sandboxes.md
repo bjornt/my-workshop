@@ -242,6 +242,9 @@ Sandbox fix-login is ready on branch sandbox/fix-login (base 1a2b3c4) and is now
 To connect, use 'workshop shell --project /home/me/…/app-fix-login' or 'ssh workshop@dev.app-fix-login.wp'
 ```
 
+- The clone's local Git config receives the host repository's effective
+  `user.name` and `user.email`, so commits inside the workshop use the same
+  identity. The first fetch gives the escrow repository the same identity.
 - `NAME` is optional: the first unused `sandbox-1`, `sandbox-2`, … is chosen.
   A name has 1–32 characters: lowercase letters, digits, and hyphens,
   starting and ending with a letter or digit.

@@ -235,6 +235,22 @@ func upstreamBehind(repo, branch string) (upstream string, count int, ok bool) {
 	return upstream, count, true
 }
 
+// copyGitIdentity copies the source repository's effective Git identity into
+// the destination's local config. Keys not set for the source stay unset.
+func copyGitIdentity(from, to string) error {
+	for _, key := range []string{"user.name", "user.email"} {
+		value, err := runGit(from, "config", "--get", key)
+		if err != nil {
+			continue
+		}
+		value = strings.TrimSuffix(value, "\n")
+		if _, err := runGit(to, "config", "--local", key, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // cloneInto creates a self-contained clone of repo at commit on a new branch:
 // a real .git directory with no hardlinked objects, no remotes, and exactly
 // one local branch. These host-side Git calls are allowed only because the
@@ -242,6 +258,9 @@ func upstreamBehind(repo, branch string) (upstream string, count int, ok bool) {
 // with a sandbox as the repository (see docs/adr/0001-isolated-sandbox-clones.md).
 func cloneInto(repo, commit, tree, branch string) error {
 	if _, err := runGit("", "clone", "--quiet", "--no-hardlinks", "--no-checkout", "--", repo, tree); err != nil {
+		return err
+	}
+	if err := copyGitIdentity(repo, tree); err != nil {
 		return err
 	}
 	if _, err := runGit(tree, "checkout", "--quiet", "-b", branch, commit); err != nil {

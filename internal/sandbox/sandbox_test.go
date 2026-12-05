@@ -138,6 +138,22 @@ func TestCreateLeavesHostUntouched(t *testing.T) {
 	}
 }
 
+func TestCreateCopiesHostGitIdentity(t *testing.T) {
+	p, fake := newProject(t, true)
+	gitenv.RunGit(t, ".", "config", "user.name", "Host User")
+	gitenv.RunGit(t, ".", "config", "user.email", "host@example.com")
+
+	if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	tree := p.TreeDir("one")
+	for key, want := range map[string]string{"user.name": "Host User", "user.email": "host@example.com"} {
+		if got := strings.TrimSpace(gitenv.RunGit(t, tree, "config", "--local", "--get", key)); got != want {
+			t.Errorf("clone %s = %q, want %q", key, got, want)
+		}
+	}
+}
+
 func TestCloneIsIndependent(t *testing.T) {
 	p, fake := newProject(t, true)
 	if _, err := p.Create(CreateOptions{Name: "one"}, fake, noopLogger); err != nil {
