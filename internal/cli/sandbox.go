@@ -22,7 +22,7 @@ Commands:
   create [NAME] [--from REF] [--base IMAGE]  Clone the repository into a new sandbox and launch its workshop
   list                                       List this repository's sandboxes
   switch NAME                                Make NAME the active sandbox
-  delete NAME [--force]                      Remove a sandbox's workshop and clone (refuses while work is unfetched)
+  delete NAME [--force]                      Remove a sandbox's workshop, clone, and escrow (refuses while work is not integrated)
 `
 
 // runSandbox dispatches the sandbox command family.

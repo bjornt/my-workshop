@@ -289,16 +289,17 @@ copies the sandbox's working-tree state.
 current branch's sandbox, then the active one). The first argument `changes`
 selects this command family, so a workshop YAML literally named `changes` must
 be written as `./changes` for the deprecated bare command. `my-workshop git …`
-is gone: `my-workshop git fetch` now points at `my-workshop changes fetch`, and
-`my-workshop git push` at `changes push`.
+is a removed command: `my-workshop git fetch` fails with a pointer to
+`my-workshop changes fetch`, and `my-workshop git push` with one to
+`changes push`.
 
-The command has three steps. The **fetch** is today's verified bundle
-transfer, unchanged except for where it lands: every sandbox branch lands in
-the escrow, all-or-nothing, with the base rule enforced and every commit
-flagged. The **integrate** then moves your branch, but only when the sandbox
-belongs to it (see [Integrate](#integrate) below), sourcing the sandbox tip
-from the escrow. The **working-state step** then copies the sandbox's staged
-edits, unstaged edits, and untracked files (see
+The command has three steps. The **fetch** is the verified bundle transfer:
+every sandbox branch lands in the escrow, all-or-nothing, with the base rule
+enforced and every commit flagged, and the sandbox's working state is captured
+and recorded. The **integrate** then moves your branch, but only when the
+sandbox belongs to it (see [Integrate](#integrate) below), sourcing the sandbox
+tip from the escrow. The **working-state step** then applies the staged
+edits, unstaged edits, and untracked files that the fetch recorded (see
 [Working-state step](#working-state-step)). `changes pull --commits-only`
 skips the working-state step.
 
@@ -1450,12 +1451,12 @@ sandbox. The output is `Deleted sandbox "NAME".`
 
 A stopped workshop is started first (only with `--force`); a never-launched
 workshop (`Off`) is not removed. When the clone directory is already gone,
-deletion no longer always succeeds: it refuses while an escrow branch is not
-integrated, and succeeds otherwise (there is no working tree to check). The
-escrow is deleted with the sandbox. Refs that earlier versions wrote under
-`refs/remotes/sandbox/` stay in your repository, are not read or written for
-integration any more, and still count as integrated for delete; delete them
-with `git update-ref -d` when you no longer need them.
+deletion refuses while an escrow branch is not integrated, and succeeds
+otherwise (there is no working tree to check). The escrow is deleted with the
+sandbox. Refs under `refs/remotes/sandbox/` in your repository, written by
+versions that predate the escrow, are neither read nor written for
+integration, and they count as integrated for delete; delete them with
+`git update-ref -d` when you no longer need them.
 
 ## Recovery
 

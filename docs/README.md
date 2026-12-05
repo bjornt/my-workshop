@@ -9,7 +9,7 @@ current limitations.
 
 | Page | Purpose |
 | --- | --- |
-| [Sandboxes](sandboxes.md) | How to launch, enter, inspect, and remove the current branch's sandbox; how to create, list, switch, push to and pull from, move working-tree state with, and delete sandboxes explicitly; and how to recover from their failures. |
+| [Sandboxes](sandboxes.md) | How to launch, enter, inspect, and remove the current branch's sandbox; how to fetch a sandbox's work into its escrow, review it there with `changes exec`, and pull it with or without fetching again; how to create, list, switch, push to, move working-tree state with, and delete sandboxes explicitly; and how to recover from their failures. |
 | [Usage and recovery](usage.md) | How to run the bare CLI, select a YAML file, understand provisioning, and manage local Git hiding. |
 | [Configuration reference](configuration.md) | Additions lookup, supported syntax and fields, base selection, and additive YAML editing. |
 
