@@ -2,7 +2,14 @@ name: Tests
 
 on:
     push:
+        branches: [main]
     pull_request:
+
+# One run per branch or pull request: a new push to a pull request cancels the
+# superseded run instead of queueing behind it.
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
 
 permissions:
     contents: read
