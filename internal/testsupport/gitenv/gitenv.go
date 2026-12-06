@@ -69,17 +69,43 @@ func ExcludeLines(repo string) []string {
 	return strings.Split(strings.TrimSuffix(content, "\n"), "\n")
 }
 
+// housekeepingConfig is the git global config every test runs with. Modern
+// git (≥ 2.53) runs auto-maintenance from commit, merge, and fetch as a
+// detached background process (`git maintenance run --auto --detach`) that
+// holds .git/maintenance.lock and can write into .git/objects/pack after the
+// git command has returned. A test ends long before that process does, so
+// t.TempDir's cleanup races it and fails with "unlinkat …: directory not
+// empty" on a loaded CI runner (golang/go#43547 class). Pin all background
+// housekeeping off: the tests exercise plumbing, and no assertion observes
+// auto-maintenance.
+const housekeepingConfig = `
+[maintenance]
+	auto = false
+[gc]
+	autoDetach = false
+[receive]
+	autogc = false
+`
+
+// isolateGitConfig points GIT_CONFIG_GLOBAL at a file holding
+// housekeepingConfig and returns its path.
+func isolateGitConfig(t *testing.T) string {
+	t.Helper()
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(cfg, []byte(housekeepingConfig), 0o644); err != nil {
+		t.Fatalf("write gitconfig: %v", err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	return cfg
+}
+
 // NewRepo creates a real git repository, changes into it, and arranges for the
 // working directory to be restored after the test. It is the Go equivalent of
 // the git_repo pytest fixture.
 func NewRepo(t *testing.T) string {
 	t.Helper()
 
-	cfg := filepath.Join(t.TempDir(), "gitconfig")
-	if err := os.WriteFile(cfg, []byte{}, 0o644); err != nil {
-		t.Fatalf("create empty gitconfig: %v", err)
-	}
-	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	isolateGitConfig(t)
 
 	repo := t.TempDir()
 	RunGit(t, repo, "init", "-b", "main")
@@ -107,6 +133,7 @@ func NewRepo(t *testing.T) string {
 // the in_tmp pytest fixture.
 func NewTmp(t *testing.T) string {
 	t.Helper()
+	isolateGitConfig(t)
 	dir := t.TempDir()
 
 	orig, err := os.Getwd()
