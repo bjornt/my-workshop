@@ -48,10 +48,14 @@ jobs:
             - name: Build
               run: workshop run -- build-release
 
-            # The workshop user owns the files it wrote under /project; give
-            # them to the runner user so the following steps can rename them.
-            - name: Take ownership of the built binaries
-              run: workshop exec --uid 0 -- chown -R "$(id -u):$(id -g)" /project/dist
+            # The workshop's /project is not the runner's checkout: files
+            # built inside stay inside. Stream dist/ out over exec's stdout,
+            # the same transport the sandbox flow uses for Git bundles; the
+            # runner extracts it and owns the extracted files.
+            - name: Fetch the binaries from the workshop
+              run: |
+                  set -euo pipefail
+                  workshop exec -- tar -cf - -C /project dist | tar -xf -
 
             - name: Name the binaries for the commit
               run: |
