@@ -1,0 +1,127 @@
+name: Release
+
+# Release a commit that the build workflow has already built and stored on the
+# rolling `edge` release (see build.yml). This workflow builds nothing.
+# Start it by hand once the commit's binaries have been tested; it:
+#
+#   1. checks the requested version,
+#   2. downloads the stored binaries of that commit from the edge release,
+#   3. creates and pushes the version tag, then
+#   4. drafts a GitHub Release with the binaries and a SHA256SUMS file.
+#
+# The binaries are NOT rebuilt here. The released executables are the exact
+# files the build workflow stored for the commit, so they are bit-identical
+# to what a curl of the edge release gets.
+#
+# The tag is created here, after every check has passed, so a failed run
+# leaves no tag behind. Only the draft release comes after it; if that step
+# fails, start the workflow again for the same commit.
+
+on:
+    workflow_dispatch:
+        inputs:
+            version:
+                description: "Version to release (e.g. 0.2.0)"
+                required: true
+                type: string
+            ref:
+                description: "Commit, branch or tag to release"
+                default: main
+                type: string
+
+permissions:
+    contents: write
+
+jobs:
+    release:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+              with:
+                  ref: ${{ inputs.ref }}
+                  # Full history so the release tag can be pushed from this clone.
+                  fetch-depth: 0
+
+            - name: Check the requested version
+              env:
+                  VERSION: ${{ inputs.version }}
+              run: |
+                  set -euo pipefail
+                  case "$VERSION" in
+                    v*|*" "*|*/*)
+                      echo "::error::version \"$VERSION\" must be a plain version like 0.2.0; the release tag gets the v prefix"
+                      exit 1
+                      ;;
+                  esac
+
+            - name: Fetch the stored binaries for this commit
+              id: fetch
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  short="$(git rev-parse HEAD | cut -c1-7)"
+                  echo "short=${short}" >> "$GITHUB_OUTPUT"
+                  mkdir dist
+                  if ! gh release download edge \
+                       --pattern "my-workshop-linux-amd64-${short}" \
+                       --pattern "my-workshop-linux-arm64-${short}" \
+                       --dir dist; then
+                    echo "::error::the edge release has no build for ${short}; push this commit (or dispatch the build workflow for it) before releasing it"
+                    exit 1
+                  fi
+                  for arch in amd64 arm64; do
+                    test -f "dist/my-workshop-linux-${arch}-${short}" || {
+                      echo "::error::the edge release has no ${arch} build for ${short}; push this commit (or dispatch the build workflow for it) before releasing it"
+                      exit 1
+                    }
+                  done
+                  for arch in amd64 arm64; do
+                    mv "dist/my-workshop-linux-${arch}-${short}" "dist/my-workshop-linux-${arch}"
+                  done
+
+            - name: Create tag
+              env:
+                  VERSION: ${{ inputs.version }}
+              run: |
+                  set -euo pipefail
+                  tag="v${VERSION}"
+                  sha="$(git rev-parse HEAD)"
+                  if tagged="$(git rev-parse -q --verify "refs/tags/${tag}^{commit}")"; then
+                    # A run started again after this step must not move the tag.
+                    if [ "$tagged" != "$sha" ]; then
+                      echo "::error::tag ${tag} already exists on ${tagged}, not ${sha}"
+                      exit 1
+                    fi
+                    echo "${tag} already points at ${sha}"
+                  else
+                    git config user.name "github-actions[bot]"
+                    git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                    git tag -a "$tag" -m "Release ${tag}" "$sha"
+                    git push origin "refs/tags/${tag}"
+                  fi
+
+            - name: Create GitHub Release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  VERSION: ${{ inputs.version }}
+              run: |
+                  set -euo pipefail
+                  tag="v${VERSION}"
+                  notes=".release-notes.md"
+                  {
+                    echo "Per-architecture Linux executables for \`${{ steps.fetch.outputs.short }}\`,"
+                    echo "built by the build workflow (architectures: amd64, arm64)."
+                    echo
+                    echo "\`SHA256SUMS\` covers every attached file."
+                  } > "$notes"
+                  sha256sum dist/* > dist/SHA256SUMS
+                  if gh release view "$tag" >/dev/null 2>&1; then
+                    gh release upload "$tag" dist/* --clobber
+                  else
+                    gh release create "$tag" dist/* \
+                      --draft \
+                      --title "$tag" \
+                      --notes-file "$notes" \
+                      --generate-notes
+                  fi
