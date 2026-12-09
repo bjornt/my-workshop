@@ -48,14 +48,14 @@ jobs:
             - name: Build
               run: workshop run -- build-release
 
-            # The workshop's /project is not the runner's checkout: files
-            # built inside stay inside. Stream dist/ out over exec's stdout,
-            # the same transport the sandbox flow uses for Git bundles; the
-            # runner extracts it and owns the extracted files.
-            - name: Fetch the binaries from the workshop
-              run: |
-                  set -euo pipefail
-                  workshop exec -- tar -cf - -C /project dist | tar -xf -
+            # /project inside the workshop is a live mount of the runner's
+            # checkout: the built binaries are already in ./dist, but they
+            # belong to the workshop user, so the runner cannot rename inside
+            # dist/. A chown inside the workshop exits 0 without changing
+            # what the host sees, so take ownership on the host instead;
+            # GitHub runners have passwordless sudo.
+            - name: Take ownership of the built binaries
+              run: sudo chown -R "$(id -u):$(id -g)" dist
 
             - name: Name the binaries for the commit
               run: |
