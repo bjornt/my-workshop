@@ -6,6 +6,9 @@ name: Build
 #
 #   curl -LO https://github.com/bjornt/my-workshop/releases/download/edge/my-workshop-linux-amd64-<short-sha>
 #
+# The binaries are built inside the workshop defined in workshop.yaml, with
+# the same Go SDK that development builds use.
+#
 # On main, the plain names (my-workshop-linux-amd64, my-workshop-linux-arm64)
 # always hold the latest main build. The release workflow (release.yml) ships
 # these exact files on a versioned GitHub Release; it rebuilds nothing, so
@@ -38,22 +41,25 @@ jobs:
               with:
                   ref: ${{ inputs.ref || github.ref }}
 
-            - name: Set up Go
-              uses: actions/setup-go@v5
-              with:
-                  go-version: "1.23"
-                  check-latest: true
+            # Launches the workshop defined in workshop.yaml; Go comes from its
+            # SDK, so no setup-go step is needed here.
+            - uses: canonical/launch-workshop@b9e184e38f49808ced78e25de19483fe02484c46 # v1.0.1
 
             - name: Build
+              run: workshop run -- build-release
+
+            # The workshop user owns the files it wrote under /project; give
+            # them to the runner user so the following steps can rename them.
+            - name: Take ownership of the built binaries
+              run: workshop exec --uid 0 -- chown -R "$(id -u):$(id -g)" /project/dist
+
+            - name: Name the binaries for the commit
               run: |
                   set -euo pipefail
                   short="$(git rev-parse HEAD | cut -c1-7)"
                   echo "short=${short}" >> "$GITHUB_ENV"
-                  mkdir dist
                   for arch in amd64 arm64; do
-                    CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
-                      go build -trimpath -ldflags="-s -w" \
-                      -o "dist/my-workshop-linux-${arch}-${short}" ./cmd/my-workshop
+                    mv "dist/my-workshop-linux-${arch}" "dist/my-workshop-linux-${arch}-${short}"
                   done
 
             - name: Store the build on the edge release

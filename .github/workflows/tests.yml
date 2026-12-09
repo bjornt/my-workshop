@@ -21,20 +21,12 @@ jobs:
         steps:
             - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
-            - name: Set up Go
-              uses: actions/setup-go@v5
-              with:
-                  go-version: "1.23"
-                  check-latest: true
-
-            - name: Verify formatting
-              run: test -z "$(gofmt -l .)"
-
-            - name: Vet
-              run: go vet ./...
+            # Launches the workshop defined in workshop.yaml; Go comes from its
+            # SDK, so no setup-go step is needed here.
+            - uses: canonical/launch-workshop@b9e184e38f49808ced78e25de19483fe02484c46 # v1.0.1
 
             - name: Build
-              run: go build ./...
+              run: workshop run -- build
 
-            - name: Run tests
-              run: go test ./...
+            - name: Check
+              run: workshop run -- check
