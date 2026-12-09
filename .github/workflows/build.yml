@@ -1,0 +1,93 @@
+name: Build
+
+# Build the Linux amd64 and arm64 binaries for every push and store them on a
+# rolling `edge` release, one asset per commit, so any commit's binary can
+# be fetched with curl:
+#
+#   curl -LO https://github.com/bjornt/my-workshop/releases/download/edge/my-workshop-linux-amd64-<short-sha>
+#
+# On main, the plain names (my-workshop-linux-amd64, my-workshop-linux-arm64)
+# always hold the latest main build. The release workflow (release.yml) ships
+# these exact files on a versioned GitHub Release; it rebuilds nothing, so
+# released binaries are bit-identical to the stored ones.
+#
+# Runs are serialized rather than cancelled: a superseded push must still get
+# its binaries, since every commit is supposed to have a stored build.
+
+on:
+    push:
+    workflow_dispatch:
+        inputs:
+            ref:
+                description: "Commit, branch or tag to build"
+                default: main
+                type: string
+
+concurrency:
+    group: build
+    cancel-in-progress: false
+
+permissions:
+    contents: write
+
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+              with:
+                  ref: ${{ inputs.ref || github.ref }}
+
+            - name: Set up Go
+              uses: actions/setup-go@v5
+              with:
+                  go-version: "1.23"
+                  check-latest: true
+
+            - name: Build
+              run: |
+                  set -euo pipefail
+                  short="$(git rev-parse HEAD | cut -c1-7)"
+                  echo "short=${short}" >> "$GITHUB_ENV"
+                  mkdir dist
+                  for arch in amd64 arm64; do
+                    CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
+                      go build -trimpath -ldflags="-s -w" \
+                      -o "dist/my-workshop-linux-${arch}-${short}" ./cmd/my-workshop
+                  done
+
+            - name: Store the build on the edge release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  if ! gh release view edge >/dev/null 2>&1; then
+                    gh release create edge \
+                      --title "Edge builds" \
+                      --prerelease \
+                      --notes "$(cat <<'EOF'
+                  Rolling store of the binaries built by the build workflow,
+                  one asset per commit: `my-workshop-linux-<arch>-<short-sha>`.
+
+                  Fetch a commit's binary with curl:
+
+                      curl -LO https://github.com/bjornt/my-workshop/releases/download/edge/my-workshop-linux-amd64-<short-sha>
+
+                  On main, the plain names (`my-workshop-linux-amd64`,
+                  `my-workshop-linux-arm64`) always hold the latest main build.
+                  EOF
+                  )"
+                  fi
+                  gh release upload edge dist/* --clobber
+
+            - name: Update the latest-main assets
+              if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  cp "dist/my-workshop-linux-amd64-${short}" dist/my-workshop-linux-amd64
+                  cp "dist/my-workshop-linux-arm64-${short}" dist/my-workshop-linux-arm64
+                  gh release upload edge \
+                    dist/my-workshop-linux-amd64 dist/my-workshop-linux-arm64 \
+                    --clobber
